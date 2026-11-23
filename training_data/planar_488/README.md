@@ -11,7 +11,8 @@ This is an adaptation, not a reproduction of NVIDIA's complete training recipe.
 ## Read the code in this order
 
 1. [`generator.py`](generator.py): `TrainingCase` caches deterministic setup;
-   `sample` generates fresh shots and verifies the encoded targets.
+   `sample` generates fresh shots. `encode_trajectory` checks measurement-record
+   consistency and builds verified targets for fresh or replayed trajectories.
 2. [`code.py`](code.py): native qubit order, CSS algebra, and record-map identities.
 3. [`trajectory.py`](trajectory.py): correlated noise, boundary frames, and
    removal of Hadamard coordinates and record-dependent Pauli byproducts.

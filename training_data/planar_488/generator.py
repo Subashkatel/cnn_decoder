@@ -71,6 +71,20 @@ class TrainingCase:
             self.code, self.circuit, self.rounds, self.basis, self.start_phase, shots, seed,
             independent_rounds=target_protocol == ROUND_LOCAL_PROTOCOL,
         )
+        return self.encode_trajectory(trajectory, target_protocol)
+
+    def encode_trajectory(
+        self,
+        trajectory: Trajectory,
+        target_protocol: str = DEFAULT_TARGET_PROTOCOL,
+    ) -> TrainingBatch:
+        """Verify recorded physical outcomes, derive targets, and encode one batch.
+
+        Replayed faults use the same converter, masks, and correction checks as
+        fresh simulation. Claimed detector and logical flips must agree with
+        the measurement records before any labels are constructed.
+        """
+        schema_for_protocol(target_protocol)
         records = trajectory.measurement_flips ^ self.reference
         detector_events, logical_flips = self.converter.convert(
             measurements=records, separate_observables=True,
