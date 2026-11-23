@@ -15,10 +15,10 @@ from training_data.planar_488.tensors import EMBEDDING
 PROBABILITY_FLOOR = 1e-7
 
 def batch_tensors(batch, device):
-    """Move a batch's inputs, labels, and shared validity mask to one device."""
-    input_tensor = torch.from_numpy(batch.inputs)
-    label_tensor = torch.from_numpy(batch.labels)
-    mask_tensor = torch.from_numpy(batch.target_mask)
+    """Move array or tensor inputs, labels, and their shared mask to one device."""
+    input_tensor = torch.as_tensor(batch.inputs)
+    label_tensor = torch.as_tensor(batch.labels)
+    mask_tensor = torch.as_tensor(batch.target_mask)
     inputs = input_tensor.to(device)
     labels = label_tensor.to(device)
     mask = mask_tensor.to(device)
