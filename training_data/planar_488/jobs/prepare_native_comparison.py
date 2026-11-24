@@ -1,0 +1,206 @@
+"""Prepare native validation trials or fresh final trials after a frozen selection."""
+
+import argparse
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+
+from training_data.planar_488.jobs.native_configuration import CASES, CASE_SEED_SPACING
+from training_data.planar_488.jobs.native_configuration import NATIVE_CHECKPOINT_FORMAT
+from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
+from training_data.planar_488.jobs.runtime import configure_precision, environment_record
+from training_data.planar_488.jobs.runtime import require_cuda_allocation
+from training_data.planar_488.jobs.train_native import build_samplers, verify_sampler
+from training_data.planar_488.learning import load_model_weights
+from training_data.planar_488.model import build_predecoder
+from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
+from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIES
+from training_data.planar_488.native_comparison import read_frozen_selection
+from training_data.planar_488.native_comparison import read_native_training_report, selected_policies
+from training_data.planar_488.native_inference import apply_native_policy, predict_native
+from training_data.reports import file_hash, recorded_attempt, write_report
+
+
+def checkpoints_and_policies(training, phase, selection, steps):
+    entries = training["checkpoints"]
+    if steps is not None:
+        requested = set(steps)
+        available = {entry["step"] for entry in entries}
+        if not requested <= available:
+            raise ValueError("A requested snapshot is absent from the native training report")
+        entries = [entry for entry in entries if entry["step"] in requested]
+    per_entry = {entry["name"]: dict(NATIVE_CORRECTION_POLICIES) for entry in entries}
+    if phase == "test":
+        per_entry = selected_policies(selection)
+        available_names = {entry["name"] for entry in entries}
+        if not set(per_entry) <= available_names:
+            raise ValueError("Frozen validation choices require an unavailable snapshot")
+        entries = [entry for entry in entries if entry["name"] in per_entry]
+    if not entries:
+        raise ValueError("No native snapshots were selected for comparison")
+    return entries, per_entry
+
+
+def load_native_model(directory, entry, configuration, device):
+    path = directory / entry["file"]
+    if file_hash(path) != entry["sha256"]:
+        raise ValueError("A native training snapshot changed after publication")
+    model = build_predecoder(
+        configuration.distance, configuration.rounds, configuration.model_profile,
+        input_channels=9,
+    )
+    load_model_weights(
+        path, model, asdict(configuration), device,
+        checkpoint_format=NATIVE_CHECKPOINT_FORMAT,
+    )
+    return model.to(device).eval()
+
+
+def initial_case_storage(entries, per_entry):
+    arrays_by_checkpoint = {}
+    policy_seconds = {}
+    modified_shots = {}
+    for entry in entries:
+        name = entry["name"]
+        policies = per_entry[name]
+        arrays = {"original_detectors": [], "original_logical": []}
+        for policy in policies:
+            arrays["detectors__" + policy] = []
+            arrays["logical__" + policy] = []
+        arrays_by_checkpoint[name] = arrays
+        policy_seconds[name] = {policy: 0. for policy in policies}
+        modified_shots[name] = {policy: 0 for policy in policies}
+    return arrays_by_checkpoint, policy_seconds, modified_shots
+
+
+def prepare_case(arguments, configuration, entries, per_entry, case_index, sampler):
+    arrays, policy_seconds, modified_shots = initial_case_storage(entries, per_entry)
+    models = {}
+    for entry in entries:
+        name = entry["name"]
+        if any(policy != "abstain" for policy in per_entry[name]):
+            models[name] = load_native_model(arguments.training_output, entry, configuration, sampler.device)
+    stream = "selection" if arguments.phase == "validation" else "test"
+    seed = configuration.sample_seed(stream, case_index=case_index)
+    verify_sampler(sampler, seed)
+    for chunk, first in enumerate(range(0, arguments.shots_per_case, arguments.chunk_size)):
+        size = min(arguments.chunk_size, arguments.shots_per_case - first)
+        chunk_seed = configuration.sample_seed(stream, case_index=case_index, offset=chunk)
+        batch = sampler.sample(shots=size, seed=chunk_seed)
+        detectors = batch.detectors.cpu().numpy()
+        logical = batch.logical.cpu().numpy()
+        for entry in entries:
+            name = entry["name"]
+            arrays[name]["original_detectors"].append(detectors)
+            arrays[name]["original_logical"].append(logical)
+            if name in models:
+                device_detectors, probabilities, inference_seconds = predict_native(
+                    models[name], sampler, detectors, batch_size=configuration.batch_size,
+                    warmup=first == 0,
+                )
+            for policy, thresholds in per_entry[name].items():
+                if policy == "abstain":
+                    residual, remaining = detectors, logical
+                else:
+                    residual, remaining, correction_seconds = apply_native_policy(
+                        sampler, device_detectors, logical, probabilities, thresholds,
+                        warmup=first == 0,
+                    )
+                    policy_seconds[name][policy] += inference_seconds + correction_seconds
+                changed = np.any(detectors != residual, axis=1) | np.any(logical != remaining, axis=1)
+                modified_shots[name][policy] += int(np.count_nonzero(changed))
+                arrays[name]["detectors__" + policy].append(residual)
+                arrays[name]["logical__" + policy].append(remaining)
+    metadata = {}
+    case = sampler.case.physical_case
+    for entry in entries:
+        name = entry["name"]
+        combined = {key: np.concatenate(parts) for key, parts in arrays[name].items()}
+        prefix = f"{arguments.phase}_{case.basis}_phase{case.start_phase}"
+        directory = arguments.output / name
+        arrays_path = directory / (prefix + ".npz")
+        circuit_path = directory / (prefix + ".stim")
+        np.savez_compressed(arrays_path, **combined)
+        circuit_path.write_text(str(case.circuit))
+        metadata[name] = {
+            "basis": case.basis, "start_phase": case.start_phase,
+            "shots": arguments.shots_per_case, "seed": seed,
+            "chunk_size": arguments.chunk_size,
+            "rng": "Torch CUDA Philox float64 categorical source draws",
+            "seed_policy": "Reserved case stream; reset the generator to seed+chunk_index",
+            "arrays": arrays_path.name, "arrays_sha256": file_hash(arrays_path),
+            "circuit": circuit_path.name, "circuit_sha256": file_hash(circuit_path),
+            "policy_predecoder_seconds": policy_seconds[name],
+            "policy_modified_shots": modified_shots[name],
+        }
+    return metadata
+
+
+def run(arguments):
+    device = require_cuda_allocation()
+    if arguments.shots_per_case < 1 or arguments.chunk_size < 1:
+        raise ValueError("Shot counts and chunk size must be positive")
+    chunk_count = (arguments.shots_per_case + arguments.chunk_size - 1) // arguments.chunk_size
+    if chunk_count >= CASE_SEED_SPACING:
+        raise ValueError("Shot count exceeds the reserved independent chunk stream")
+    training_path = arguments.training_output / "report.json"
+    training = read_native_training_report(arguments.training_output)
+    configuration = NativeTrainingConfiguration(**training["configuration"])
+    training_hash = file_hash(training_path)
+    selection = None
+    if arguments.phase == "test":
+        if arguments.selection is None:
+            raise ValueError("Final sample generation requires a frozen validation selection")
+        selection = read_frozen_selection(arguments.selection, training_hash)
+    entries, per_entry = checkpoints_and_policies(training, arguments.phase, selection, arguments.steps)
+    arguments.output.mkdir(parents=True, exist_ok=False)
+    policies = {}
+    checkpoints = []
+    for entry in entries:
+        (arguments.output / entry["name"]).mkdir()
+        policies.update(per_entry[entry["name"]])
+        checkpoints.append({
+            "name": entry["name"], "training_step": entry["step"],
+            "configuration": asdict(configuration), "checkpoint_sha256": entry["sha256"],
+            "validation": [], "test": [],
+        })
+    report = {
+        "comparison_schema": NATIVE_COMPARISON_SCHEMA,
+        "training_schema": NATIVE_CHECKPOINT_FORMAT.training_schema,
+        "embedding": NATIVE_CHECKPOINT_FORMAT.embedding,
+        "status": "preparing", "phase": arguments.phase,
+        "checkpoints": checkpoints, "policies": policies,
+        "training_report_sha256": training_hash,
+        "selection_report_sha256": file_hash(arguments.selection) if selection is not None else None,
+        "timing_scope": "Neural inference includes host detector upload, known nine-channel encoding, CNN/sigmoid, thresholds, masked native correction effects, residual XOR and host download. Sampling, model setup and file IO are excluded.",
+        "sampling_scope": "Every checkpoint receives identical full native SI1000 categorical source draws. Validation and final testing use disjoint reserved streams. Repeating a command with the same configuration and chunk size repeats the cohort.",
+    }
+    report_path = arguments.output / "prepared.json"
+    with recorded_attempt(report_path, report):
+        configure_precision(tf32=configuration.tf32)
+        samplers = build_samplers(configuration, configuration.probability, device)
+        for case_index, sampler in enumerate(samplers):
+            metadata = prepare_case(arguments, configuration, entries, per_entry, case_index, sampler)
+            for checkpoint in checkpoints:
+                checkpoint[arguments.phase].append(metadata[checkpoint["name"]])
+            write_report(report_path, report)
+            print(f"Prepared native {arguments.phase} case {case_index}", flush=True)
+        report["environment"] = environment_record(device)
+        report["status"] = "prepared"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--training-output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--phase", choices=("validation", "test"), required=True)
+    parser.add_argument("--selection", type=Path)
+    parser.add_argument("--shots-per-case", type=int, required=True)
+    parser.add_argument("--chunk-size", type=int, default=512)
+    parser.add_argument("--steps", type=int, nargs="+")
+    run(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

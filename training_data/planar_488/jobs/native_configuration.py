@@ -4,12 +4,13 @@ from dataclasses import dataclass
 
 from training_data.planar_488.learning import CheckpointFormat
 from training_data.planar_488.model import MODEL_PROFILES
+from training_data.planar_488.native_comparison import NATIVE_MEMORY_CASES
 from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDDING
 from training_data.planar_488.optimization import validate_optimizer_options
 from training_data.planar_488.whole_fault_targets import WHOLE_FAULT_SCHEMA
 
 
-CASES = (("X", 0), ("X", 1), ("Z", 0), ("Z", 1))
+CASES = NATIVE_MEMORY_CASES
 NATIVE_CHECKPOINT_FORMAT = CheckpointFormat(WHOLE_FAULT_SCHEMA, NATIVE_CORRECTION_EMBEDDING)
 SAMPLE_STREAMS = ("training", "loss_validation", "calibration", "selection", "test", "torch")
 # Each case reserves a separate interval for stateless chunk seeds.

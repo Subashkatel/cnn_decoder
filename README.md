@@ -109,79 +109,41 @@ samples and saves resumable checkpoints under `.runtime/native/`. Use
 for continuation and the target semantics. Cleanup selection and final testing
 are separate from this training command.
 
-## Older round-local GPU training and comparisons
+## Select and test native GPU cleanup
 
-Activate the environment and submit from the repository root:
-
-```bash
-python scripts/submit_planar_pilot.py
-```
-
-This submits GPU training followed by dependent CPU cleanup evaluation. The
-scripts use the submission directory and active Python environment. They leave
-QoS and CUDA device assignment to Slurm. See the planar guide for model profiles,
-checkpoint continuation, and evaluation. Do not run GPU training on a login node.
-Evaluation and threshold tuning accept `--cleanup bp_lsd` to use BP+LSD.
-
-For the compact-model training and decoder comparison loop:
-
-```bash
-python scripts/submit_training_loop.py
-```
-
-This freezes a source snapshot and submits two jobs: up to 45 minutes for GPU
-training and inference, followed by up to 45 minutes on one CPU for classical
-decoding. It trains a compact distance-7, seven-round model at training noise
-`p=0.003` and evaluates at `p=0.001`. Checkpoints at 4,000, 8,000, and 12,000
-steps are screened using 32 validation shots across both bases and phases.
-The frozen checkpoint and thresholds are then compared on 256 separate test
-shots using Tesseract alone, BP+LSD alone, and neural pre-decoding plus BP+LSD.
-
-Results live under `.runtime/experiments/` in the printed run directory. The
-comparison includes measured GPU inference, transfers, and correction conversion
-in the neural pipeline time. It reports decoder setup separately. Searches have
-a 60-second deadline; timeouts count as failures and are listed separately.
-These batch measurements and small error counts do not establish a threshold,
-single-shot real-time latency, or a statistically significant decoding gain.
-If validation selects abstention, the report explicitly says the neural model
-is bypassed. The loop does not continue submitting jobs indefinitely.
-
-## Optional GPU cleanup
-
-To use NVIDIA's GPU Relay-BP or BP with GPU JOBS post-processing instead of CPU
-BP+LSD, install its separate environment:
+Install the separate GPU cleanup environment, then submit the complete native
+training and comparison workflow:
 
 ```bash
 bash scripts/setup_gpu_cleanup.sh
+python scripts/submit_native_loop.py
 ```
 
-Submit training, the CPU reference, and GPU cleanup together with:
+The launcher freezes source and submits GPU training followed by a dependent
+GPU comparison job. Each job uses one GPU and one CPU, with a 45-minute limit.
+The comparison selects a checkpoint and thresholds using validation data, then
+generates a separate final cohort. It reports cleanup alone, the recommended
+pipeline, and the best active neural candidate, including inference and transfer
+costs. Bypass remains eligible when neural corrections do not help.
+
+To compare a completed native training run directly:
 
 ```bash
-python scripts/submit_training_loop.py --gpu-cleanup
+sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
 ```
 
-For later GPU-only experiments, add `--skip-cpu-reference` to avoid reserving a
-CPU reference job. Each GPU job still requests one CPU for data handling.
+See the [native comparison guide](training_data/planar_488/README.md#select-and-test-native-cleanup)
+for output paths, separate phase commands, and statistical limits. These GPU
+jobs do not reserve a CPU reference job. Tesseract remains available separately.
 
-After the training job has written the run's `prepared/prepared.json`, submit:
+## Older round-local tools
 
-```bash
-sbatch scripts/compare_gpu_cleanup.sbatch \
-    .runtime/experiments/RUN/prepared .runtime/experiments/RUN/gpu_comparison
-```
-
-Replace `RUN` with the directory printed by the training-loop command. This
-job selects a checkpoint, correction policy, and GPU decoder preset using
-validation data, then evaluates the frozen choice on the same separate test
-cohort as the CPU comparison. Its report includes the standalone GPU decoder
-and neural pre-decoder plus GPU decoder, so an improvement from changing the
-backend is distinguished from an improvement from the neural model.
-It also measures the best neural policy that passed validation when the faster
-recommended setting bypasses the neural model.
-
-The second environment isolates CUDA-Q's CUDA dependencies from PyTorch's
-pinned training dependencies. Tesseract still runs on one CPU as the reference.
+The `submit_planar_pilot.py` and `submit_training_loop.py` launchers use the
+older round-local targets and six-input checkpoints. Their Tesseract, CPU
+BP+LSD, and GPU comparisons remain available for reproducing those experiments.
+See the [round-local guide](training_data/planar_488/README.md#train-and-evaluate-older-round-local-targets-in-separate-jobs).
+Native checkpoint formats are checked explicitly and cannot be interchanged
+with those older models.
 
 Keep datasets, checkpoints, downloaded bundles, job logs, experiment reports,
 and machine-specific settings local. Work on separate branches and use pull

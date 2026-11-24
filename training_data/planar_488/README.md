@@ -211,12 +211,58 @@ selection for decoding must use separate validation trials, followed by fresh
 final trials. This command does not run cleanup evaluation or establish an
 improvement in logical error rate.
 
+## Select and test native cleanup
+
+After `bash scripts/setup_gpu_cleanup.sh`, submit a completed native run:
+
+```bash
+sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
+```
+
+The comparison prepares validation predictions, selects the checkpoint and
+correction thresholds by actual cleanup outcomes, then generates separate final
+trials. All native detectors, including flags, and full logical correction
+effects are retained. The default backend is NVIDIA GPU BP with JOBS cleanup.
+
+Outputs are saved under `.runtime/native_comparisons/COMPARE_JOB_ID/`:
+`selection/comparison.json` freezes the validation choice;
+`comparison/comparison.json` reports the paired final outcomes and full pipeline
+time. Bypass is eligible. A separate active-neural diagnostic is included when
+at least one validation shot is actually changed. A policy that makes no
+corrections cannot qualify through timing variation alone.
+
+For training and dependent comparison together, use
+`python scripts/submit_native_loop.py`. The launcher records both job IDs and
+freezes the source under the printed run directory. It submits a finite pair
+of one-GPU, one-CPU jobs, leaving QoS and CUDA assignment to Slurm. If training
+stops at its budget, resume its checkpoint before submitting comparison again.
+
+For custom runs, inspect the separate phase commands:
+
+```bash
+python -m training_data.planar_488.jobs.prepare_native_comparison --help
+python -m training_data.planar_488.jobs.compare_native --help
+```
+
+The phases are validation preparation, cleanup selection, test preparation, and final cleanup.
+Final preparation requires the completed selection report. Changed thresholds,
+snapshot hashes, and training reports are rejected.
+
+The reserved validation and test streams are disjoint from training and
+calibration. Repeating a run with the same recorded settings repeats its
+cohorts; changing chunk sizes does not establish independent data. Confidence
+intervals and paired changes must be interpreted with the shot counts. Timings
+include neural inference, correction projection, transfers and cleanup, while
+excluding setup and simulation. They measure warmed batch throughput, not
+single-shot feedback latency. This workflow does not establish an advantage
+until a separate final cohort supports one.
+
 ## Train and evaluate older round-local targets in separate jobs
 
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,
 then the selected cleanup decoder. The pilot launcher below uses Tesseract.
 The compact comparison loop also supports BP+LSD and optional NVIDIA GPU
-cleanup; see the [project setup guide](../../README.md#gpu-training-on-della).
+cleanup; see the [project setup guide](../../README.md#older-round-local-tools).
 
 ```bash
 python scripts/submit_planar_pilot.py

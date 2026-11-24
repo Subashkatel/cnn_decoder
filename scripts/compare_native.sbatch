@@ -1,0 +1,52 @@
+#!/bin/bash
+#SBATCH --job-name=planar488-native-compare
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=8G
+#SBATCH --time=00:45:00
+#SBATCH --partition=mig
+#SBATCH --gres=gpu:1
+#SBATCH --output=verification/native-compare-%j.out
+#SBATCH --error=verification/native-compare-%j.err
+
+set -euo pipefail
+: "${SLURM_JOB_ID:?Submit this script with sbatch}"
+if (( $# < 1 || $# > 2 )); then
+    printf 'Usage: sbatch scripts/compare_native.sbatch TRAINING_DIRECTORY [OUTPUT_DIRECTORY]\n' >&2
+    exit 64
+fi
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1
+TRAINING_PYTHON="${TRAINING_PYTHON:-$PWD/.venv/bin/python}"
+GPU_CLEANUP_PYTHON="${GPU_CLEANUP_PYTHON:-$PWD/.venv-gpu-cleanup/bin/python}"
+NATIVE_TRAINING_DIRECTORY="$1"
+NATIVE_COMPARISON_OUTPUT="${2:-$PWD/.runtime/native_comparisons/$SLURM_JOB_ID}"
+NATIVE_VALIDATION_SHOTS="${NATIVE_VALIDATION_SHOTS:-16384}"
+NATIVE_TEST_SHOTS="${NATIVE_TEST_SHOTS:-25000}"
+
+srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
+    -m training_data.planar_488.jobs.prepare_native_comparison \
+    --training-output "$NATIVE_TRAINING_DIRECTORY" \
+    --output "$NATIVE_COMPARISON_OUTPUT/validation" \
+    --phase validation --shots-per-case "$NATIVE_VALIDATION_SHOTS"
+
+srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
+    -m training_data.planar_488.jobs.compare_native \
+    --prepared "$NATIVE_COMPARISON_OUTPUT/validation" \
+    --output "$NATIVE_COMPARISON_OUTPUT/selection" --phase select
+
+srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
+    -m training_data.planar_488.jobs.prepare_native_comparison \
+    --training-output "$NATIVE_TRAINING_DIRECTORY" \
+    --output "$NATIVE_COMPARISON_OUTPUT/test" \
+    --selection "$NATIVE_COMPARISON_OUTPUT/selection/comparison.json" \
+    --phase test --shots-per-case "$NATIVE_TEST_SHOTS"
+
+srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
+    -m training_data.planar_488.jobs.compare_native \
+    --prepared "$NATIVE_COMPARISON_OUTPUT/test" \
+    --output "$NATIVE_COMPARISON_OUTPUT/comparison" \
+    --selection "$NATIVE_COMPARISON_OUTPUT/selection/comparison.json" --phase test

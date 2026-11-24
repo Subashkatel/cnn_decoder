@@ -1,0 +1,99 @@
+"""Native policy decisions preserve cohort provenance and never count no-ops as useful work."""
+
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from training_data.planar_488.jobs.compare_native import record_native_choices
+from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
+from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIES, NATIVE_MEMORY_CASES
+from training_data.planar_488.native_comparison import read_frozen_selection, selected_policies
+from training_data.planar_488.native_comparison import validate_final_selection, validate_native_prepared
+from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDDING
+from training_data.planar_488.whole_fault_targets import WHOLE_FAULT_SCHEMA
+from training_data.reports import file_hash
+
+
+def selected_record():
+    return {
+        "comparison_schema": NATIVE_COMPARISON_SCHEMA,
+        "training_schema": WHOLE_FAULT_SCHEMA, "embedding": NATIVE_CORRECTION_EMBEDDING,
+        "phase": "select", "status": "completed", "training_report_sha256": "training-hash",
+        "selection": {
+            "checkpoint": "snapshot", "checkpoint_sha256": "weights-hash", "policy": "both_099",
+            "thresholds": NATIVE_CORRECTION_POLICIES["both_099"], "preset": "bp10-minllr-jobs",
+        },
+        "neural_selection": None,
+    }
+
+
+class NativeComparisonTests(unittest.TestCase):
+    def test_final_trials_require_a_completed_selection_from_the_same_training(self):
+        valid = selected_record()
+        invalid = ({"phase": "test"}, {"status": "validating"},
+                   {"training_report_sha256": "another-training"}, {"training_schema": "legacy"})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.json"
+            path.write_text(json.dumps(valid))
+            self.assertEqual(read_frozen_selection(path, "training-hash"), valid)
+            for changes in invalid:
+                path.write_text(json.dumps(dict(valid, **changes)))
+                with self.assertRaises(ValueError):
+                    read_frozen_selection(path, "training-hash")
+
+    def test_final_cleanup_rejects_retuned_thresholds_and_changed_snapshot(self):
+        selected = selected_record()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.json"
+            path.write_text(json.dumps(selected))
+            prepared = {
+                "training_report_sha256": "training-hash", "selection_report_sha256": file_hash(path),
+                "checkpoints": [{"name": "snapshot", "checkpoint_sha256": "weights-hash"}],
+            }
+            validate_final_selection(prepared, path)
+            prepared["checkpoints"][0]["checkpoint_sha256"] = "other-weights"
+            with self.assertRaisesRegex(ValueError, "different snapshot"):
+                validate_final_selection(prepared, path)
+            prepared["checkpoints"][0]["checkpoint_sha256"] = "weights-hash"
+            selected["selection"]["thresholds"] = {"spatial": .5, "temporal": .5}
+            path.write_text(json.dumps(selected))
+            with self.assertRaisesRegex(ValueError, "changed after"):
+                validate_final_selection(prepared, path)
+            with self.assertRaisesRegex(ValueError, "thresholds changed"):
+                selected_policies(selected)
+
+    def test_four_copies_of_one_case_do_not_satisfy_both_bases_and_phases(self):
+        prepared = {
+            "comparison_schema": NATIVE_COMPARISON_SCHEMA,
+            "training_schema": WHOLE_FAULT_SCHEMA, "embedding": NATIVE_CORRECTION_EMBEDDING,
+            "status": "prepared", "phase": "validation",
+            "checkpoints": [{"validation": [{"basis": basis, "start_phase": phase}
+                                             for basis, phase in NATIVE_MEMORY_CASES]}],
+        }
+        validate_native_prepared(prepared, "validation")
+        first = prepared["checkpoints"][0]["validation"][0]
+        prepared["checkpoints"][0]["validation"] = [first] * 4
+        with self.assertRaisesRegex(ValueError, "both bases"):
+            validate_native_prepared(prepared, "validation")
+
+    def test_a_zero_effect_neural_candidate_cannot_win_by_timing_noise(self):
+        prepared = {
+            "policies": NATIVE_CORRECTION_POLICIES,
+            "checkpoints": [{"name": "snapshot", "checkpoint_sha256": "weights-hash", "validation": [
+                {"policy_modified_shots": {"abstain": 0, "both_099": 0, "both_050": 3}},
+            ]}],
+        }
+        candidates = []
+        for policy, failures, seconds in (("abstain", 1, 1.), ("both_099", 1, .5), ("both_050", 2, 2.)):
+            candidates.append({"checkpoint": "snapshot", "policy": policy,
+                               "summary": {"failures": failures, "pipeline_seconds": seconds}})
+        report = {"candidates": candidates, "selection": copy.deepcopy(candidates[0])}
+        record_native_choices(report, prepared)
+        self.assertEqual(report["selection"]["policy"], "abstain")
+        self.assertEqual(report["neural_selection"]["policy"], "both_050")
+
+
+if __name__ == "__main__":
+    unittest.main()
