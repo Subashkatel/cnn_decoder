@@ -93,10 +93,18 @@ def _component_basis(locations):
     )
 
 
-def _simulate_component_batch(circuit, locations, component_locations, component_masks):
-    """Inject one deterministic basis component per simulator batch column."""
+def _simulate_component_batch(
+    circuit, locations, component_locations, component_masks, *, simulator_factory=None,
+):
+    """Inject one deterministic basis component per simulator batch column.
+
+    A factory can wrap the simulator to observe intermediate physical frames
+    without replacing Stim's constructor for unrelated response compilations.
+    """
     shots = len(component_locations)
-    simulator = stim.FlipSimulator(
+    if simulator_factory is None:
+        simulator_factory = stim.FlipSimulator
+    simulator = simulator_factory(
         batch_size=shots,
         num_qubits=circuit.num_qubits,
         seed=0,

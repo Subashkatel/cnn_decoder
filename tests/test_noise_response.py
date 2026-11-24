@@ -8,7 +8,29 @@ import stim
 from training_data.planar_488.categorical_noise import extract_noise_locations
 from training_data.planar_488.categorical_noise import sample_noise_codes
 from training_data.planar_488.generator import build_training_case
-from training_data.planar_488.noise_response import compile_noise_responses
+from training_data.planar_488.noise_response import _simulate_component_batch, compile_noise_responses
+
+
+class FrameObservation:
+    """Observe a circuit boundary while forwarding all simulator operations."""
+
+    def __init__(self, simulator):
+        self.simulator = simulator
+        self.boundaries = []
+
+    def __getattr__(self, name):
+        return getattr(self.simulator, name)
+
+    def do(self, instruction):
+        if instruction.name == "TICK":
+            x_flips, z_flips, *_ = self.simulator.to_numpy(
+                transpose=True, output_xs=True, output_zs=True,
+            )
+            boundary_x = x_flips.copy()
+            boundary_z = z_flips.copy()
+            boundary = (boundary_x, boundary_z)
+            self.boundaries.append(boundary)
+        self.simulator.do(instruction)
 
 
 def inject_source_codes(circuit, codes):
@@ -34,6 +56,62 @@ def inject_source_codes(circuit, codes):
 
 
 class NoiseResponseTests(unittest.TestCase):
+    def test_frame_observation_preserves_faults_and_allows_nested_compilation(self):
+        circuit = stim.Circuit("""
+            R 0 1 2
+            H 0
+            CX 0 1
+            DEPOLARIZE2(0.2) 0 1
+            TICK
+            CX 0 1
+            H 0
+            X_ERROR(0.1) 2
+            M 0 1 2
+            DETECTOR rec[-3]
+            DETECTOR rec[-2] rec[-1]
+            OBSERVABLE_INCLUDE(0) rec[-2]
+            OBSERVABLE_INCLUDE(1) rec[-1]
+        """)
+        expected = compile_noise_responses(circuit)
+        original_constructor = stim.FlipSimulator
+        observed = []
+
+        def create_observer(**arguments):
+            nested = stim.Circuit("R 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]")
+            nested_response = compile_noise_responses(nested)
+            np.testing.assert_array_equal(nested_response.detector_effects, [[True]])
+            simulator = original_constructor(**arguments)
+            observer = FrameObservation(simulator)
+            observed.append(observer)
+            return observer
+
+        actual = _simulate_component_batch(
+            circuit, expected.locations, expected.component_locations,
+            expected.component_masks, simulator_factory=create_observer,
+        )
+        self.assertIs(stim.FlipSimulator, original_constructor)
+        self.assertEqual(len(observed), 1)
+        np.testing.assert_array_equal(actual.detectors, expected.detector_effects)
+        np.testing.assert_array_equal(actual.logical, expected.logical_effects)
+        expected_x = np.zeros((5, 3), dtype=bool)
+        expected_x[0, 0] = True
+        expected_x[2, 1] = True
+        expected_z = np.zeros((5, 3), dtype=bool)
+        expected_z[1, 0] = True
+        expected_z[3, 1] = True
+        observer = observed[0]
+        self.assertEqual(len(observer.boundaries), 1)
+        x_flips, z_flips = observer.boundaries[0]
+        np.testing.assert_array_equal(x_flips, expected_x)
+        np.testing.assert_array_equal(z_flips, expected_z)
+        measurement_flips = observer.get_measurement_flips()
+        measurements = measurement_flips.T
+        noiseless = circuit.without_noise()
+        converter = noiseless.compile_m2d_converter()
+        detectors, logical = converter.convert(measurements=measurements, separate_observables=True)
+        np.testing.assert_array_equal(detectors, actual.detectors)
+        np.testing.assert_array_equal(logical, actual.logical)
+
     def test_all_joint_outcomes_reproduce_detector_and_logical_effects(self):
         circuit = stim.Circuit("""
             R 0 1
