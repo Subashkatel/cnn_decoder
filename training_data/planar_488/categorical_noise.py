@@ -27,6 +27,14 @@ class PauliNoiseLocation:
     channel: str
     probability: float
 
+    @property
+    def nonidentity_codes(self) -> tuple[int, ...]:
+        """The channel's complete Pauli outcomes, without splitting joint faults."""
+        if self.channel in FIXED_PAULI_CODES:
+            return (FIXED_PAULI_CODES[self.channel],)
+        count = DEPOLARIZING_CODE_COUNTS[self.channel]
+        return tuple(range(1, count + 1))
+
     def __post_init__(self):
         if self.channel not in SUPPORTED_CHANNELS:
             raise ValueError(f"Unsupported noise channel: {self.channel}")

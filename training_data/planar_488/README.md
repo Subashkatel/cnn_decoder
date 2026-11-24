@@ -154,6 +154,29 @@ checkpoints must identify the action basis explicitly. This module defines
 correction actions; choosing which physical faults to supervise is a separate
 target-generation step.
 
+[`whole_fault_targets.py`](whole_fault_targets.py) chooses complete categorical
+source outcomes whose detector and logical effects match one native action.
+Unmatched faults remain in the input and cleanup residual. Its distinct schema
+is `planar_488_whole_fault_targets_v1`.
+[`native_sampling.py`](native_sampling.py) composes the source-only CPU
+reference; [`gpu_native_sampling.py`](gpu_native_sampling.py) keeps physical
+sampling, target construction, tensor encoding, and correction effects on CUDA.
+The existing v4 worker has different label semantics; native batches use this
+explicit API and a model constructed with `input_channels=9`.
+
+```python
+from training_data.planar_488.native_sampling import build_native_training_case
+
+case = build_native_training_case(7, 7, "Z", 0, .003)
+batch = case.sample(shots=32, seed=27182845001000)
+```
+
+Inside a Slurm GPU allocation, create `GpuNativeSampler(case)` and call its
+`sample(shots=128, seed=...)` method. Both batch types expose `inputs`, `labels`,
+`target_mask`, `source_codes`, `detectors`, `logical`, `schema`, and `embedding`.
+Applying all teacher labels reconstructs the remaining physical noise after
+eligible sources are removed. It does not require an empty detector stream.
+
 ## Train and evaluate in separate jobs
 
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,

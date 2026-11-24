@@ -11,7 +11,6 @@ import hashlib
 import numpy as np
 import stim
 
-from training_data.planar_488.categorical_noise import DEPOLARIZING_CODE_COUNTS
 from training_data.planar_488.categorical_noise import FIXED_PAULI_CODES
 from training_data.planar_488.categorical_noise import SUPPORTED_CHANNELS
 from training_data.planar_488.categorical_noise import PauliNoiseLocation
@@ -39,7 +38,7 @@ class NoiseResponseTable:
 
     def evaluate_codes(self, source_codes: np.ndarray) -> FaultEffects:
         """XOR the component effects of each complete categorical outcome."""
-        codes = self._validate_codes(source_codes)
+        codes = self.validate_codes(source_codes)
         shots = len(codes)
         detectors = np.zeros((shots, self.detector_effects.shape[1]), dtype=bool)
         logical = np.zeros((shots, self.logical_effects.shape[1]), dtype=bool)
@@ -52,7 +51,8 @@ class NoiseResponseTable:
         np.bitwise_xor.at(logical, shot_indices, logical_changes)
         return FaultEffects(detectors=detectors, logical=logical)
 
-    def _validate_codes(self, source_codes):
+    def validate_codes(self, source_codes):
+        """Return the integer source matrix after checking each channel's outcomes."""
         codes = np.asarray(source_codes)
         if codes.ndim != 2 or codes.shape[1] != len(self.locations):
             raise ValueError("Source codes must have shape (shot, noise location)")
@@ -64,12 +64,7 @@ class NoiseResponseTable:
         allowed = np.zeros((len(self.locations), 16), dtype=bool)
         allowed[:, 0] = True
         for location_index, location in enumerate(self.locations):
-            if location.channel in FIXED_PAULI_CODES:
-                code = FIXED_PAULI_CODES[location.channel]
-                allowed[location_index, code] = True
-            else:
-                count = DEPOLARIZING_CODE_COUNTS[location.channel]
-                allowed[location_index, 1:count + 1] = True
+            allowed[location_index, location.nonidentity_codes] = True
         location_indices = np.arange(len(self.locations))
         valid = allowed[location_indices, codes]
         if not np.all(valid):

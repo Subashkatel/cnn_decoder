@@ -53,11 +53,25 @@ MODEL_PROFILES = {
         activation="gelu",
         dropout=.01,
     ),
+    "compact_context": ModelProfile(
+        filters=(32, 32, 32, 32, 32, HEAD_COUNT),
+        kernels=(3, 3, 3, 3, 3, 3),
+        activation="gelu",
+        dropout=.01,
+    ),
+    "wide_context": ModelProfile(
+        filters=(128, 128, 128, 128, 128, HEAD_COUNT),
+        kernels=(3, 3, 3, 3, 3, 3),
+        activation="gelu",
+        dropout=.01,
+    ),
 }
 
 
-def build_predecoder(distance: int, rounds: int, profile: str = "inspection") -> torch.nn.Module:
-    """Use the original configurable Conv3D architecture with six input channels."""
+def build_predecoder(
+    distance: int, rounds: int, profile: str = "inspection", *, input_channels: int = INPUT_COUNT,
+) -> torch.nn.Module:
+    """Use NVIDIA's configurable Conv3D class with the selected input embedding."""
     if profile not in MODEL_PROFILES:
         profile_names = ", ".join(MODEL_PROFILES)
         raise ValueError(f"Model profile must be one of: {profile_names}")
@@ -69,7 +83,7 @@ def build_predecoder(distance: int, rounds: int, profile: str = "inspection") ->
         activation=selected_profile.activation,
         num_filters=filters,
         kernel_size=kernels,
-        input_channels=INPUT_COUNT,
+        input_channels=input_channels,
         out_channels=HEAD_COUNT,
     )
     boundary_count = rounds + 1
@@ -100,7 +114,7 @@ def masked_binary_loss(
     labels: torch.Tensor,
     target_mask: torch.Tensor,
 ) -> torch.Tensor:
-    """Average only over defined data and face targets, excluding padding and gauges."""
+    """Average over defined correction targets, excluding padding and gauges."""
     element_losses = functional.binary_cross_entropy_with_logits(
         logits, labels, reduction="none"
     )
