@@ -11,6 +11,7 @@ from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDD
 from training_data.planar_488.noise_response import NoiseResponseTable, compile_noise_responses
 from training_data.planar_488.native_protocol import native_target_schema
 from training_data.planar_488.pauli_factor_targets import PauliFactorTargets
+from training_data.planar_488.propagated_round_targets import PropagatedRoundTargets
 from training_data.planar_488.whole_fault_targets import WHOLE_FAULT_SCHEMA, WholeFaultTargets
 
 
@@ -35,7 +36,7 @@ class NativeTrainingCase:
     physical_case: TrainingCase
     response: NoiseResponseTable
     layout: NativeCorrectionLayout
-    targets: WholeFaultTargets | PauliFactorTargets
+    targets: WholeFaultTargets | PauliFactorTargets | PropagatedRoundTargets
     embedding: ClassVar[str] = NATIVE_CORRECTION_EMBEDDING
 
     @property
@@ -73,7 +74,12 @@ def build_native_training_case(
     physical_case = build_training_case(distance, rounds, basis, start_phase, probability)
     response = compile_noise_responses(physical_case.circuit)
     layout = NativeCorrectionLayout(physical_case)
-    target_type = WholeFaultTargets if target_protocol == "whole_fault" else PauliFactorTargets
+    target_types = {
+        "whole_fault": WholeFaultTargets,
+        "pauli_factor": PauliFactorTargets,
+        "propagated_round_prototype": PropagatedRoundTargets,
+    }
+    target_type = target_types[target_protocol]
     targets = target_type(response, layout)
     return NativeTrainingCase(
         physical_case=physical_case,

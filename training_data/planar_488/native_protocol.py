@@ -3,9 +3,11 @@
 
 WHOLE_FAULT_SCHEMA = "planar_488_whole_fault_targets_v1"
 PAULI_FACTOR_SCHEMA = "planar_488_pauli_factor_targets_v1"
+PROPAGATED_ROUND_SCHEMA = "planar_488_propagated_round_targets_prototype_v1"
 NATIVE_TARGET_SCHEMAS = {
     "whole_fault": WHOLE_FAULT_SCHEMA,
     "pauli_factor": PAULI_FACTOR_SCHEMA,
+    "propagated_round_prototype": PROPAGATED_ROUND_SCHEMA,
 }
 
 

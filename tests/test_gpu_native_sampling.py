@@ -25,6 +25,11 @@ class GpuNativeSamplingTests(unittest.TestCase):
         cls.sampler = GpuNativeSampler(cls.case)
         factor_case = build_native_training_case(3, 3, "Z", 0, .003, target_protocol="pauli_factor")
         cls.factor_sampler = GpuNativeSampler(factor_case)
+        round_case = build_native_training_case(
+            3, 3, "Z", 0, .003, target_protocol="propagated_round_prototype",
+        )
+        cls.round_sampler = GpuNativeSampler(round_case)
+        cls.samplers = (cls.sampler, cls.factor_sampler, cls.round_sampler)
 
     @classmethod
     def tearDownClass(cls):
@@ -32,12 +37,12 @@ class GpuNativeSamplingTests(unittest.TestCase):
         torch.backends.cudnn.allow_tf32 = cls.previous_cudnn_tf32
 
     def test_full_sample_and_actual_masked_effects_agree_with_cpu(self):
-        for sampler in (self.sampler, self.factor_sampler):
+        for sampler in self.samplers:
             with self.subTest(schema=sampler.case.schema):
                 self.assert_batch_matches_cpu(sampler)
 
     def test_identity_source_batch_has_no_errors_or_corrections(self):
-        for sampler in (self.sampler, self.factor_sampler):
+        for sampler in self.samplers:
             with self.subTest(schema=sampler.case.schema):
                 source_count = len(sampler.case.response.locations)
                 codes = torch.zeros((3, source_count), dtype=torch.uint8, device=sampler.device)
@@ -47,7 +52,7 @@ class GpuNativeSamplingTests(unittest.TestCase):
                 self.assertFalse(batch.logical.any().item())
 
     def test_equal_corrections_cancel_without_moving_between_shots(self):
-        for sampler in (self.sampler, self.factor_sampler):
+        for sampler in self.samplers:
             with self.subTest(schema=sampler.case.schema):
                 first, second = self.matching_single_head_sources(sampler.case)
                 source_count = len(sampler.case.response.locations)
@@ -98,7 +103,7 @@ class GpuNativeSamplingTests(unittest.TestCase):
         np.testing.assert_array_equal(residual_logical, remaining.logical)
 
     def test_public_training_step_accepts_nine_channel_gpu_batches(self):
-        for sampler in (self.sampler, self.factor_sampler):
+        for sampler in self.samplers:
             with self.subTest(schema=sampler.case.schema):
                 self.assert_training_step_updates_weights(sampler)
 

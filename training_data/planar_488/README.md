@@ -1,9 +1,11 @@
 # Planar 4.8.8 training data
 
 Our adaptation uses Noah's unchanged native-CZ SI1000 circuits and NVIDIA's
-configurable Conv3D model. The current format is
-`planar_488_local_targets_v4` with `compact_data_anchors_v1` embedding.
-New runs use the `round_local` target protocol. Existing v3 checkpoints retain
+configurable Conv3D model. Native GPU training uses nine inputs with the
+`native_measurement_anchors_v1` correction basis and an explicit target protocol.
+The older six-input tools use `planar_488_local_targets_v4` with
+`compact_data_anchors_v1` embedding and the `round_local` protocol.
+Existing v3 checkpoints retain
 their `trajectory` protocol; a checkpoint cannot cross label versions.
 Older v2 checkpoints and tensors are incompatible and are rejected when loading.
 This is an adaptation, not a reproduction of NVIDIA's complete training recipe.
@@ -190,6 +192,57 @@ eligible sources are removed. It does not require an empty detector stream.
 Pass `target_protocol="pauli_factor"` to the case builder to inspect the
 experimental labels. Their residual witness can retain an allowed partial
 outcome at an original source. The default remains `whole_fault`.
+
+### Experimental complete-source round targets
+
+`target_protocol="propagated_round_prototype"` labels local groups for complete
+source faults, including faults that need several spatial and record heads.
+It compiles its tables directly from the bundled circuit source. No saved
+dataset, private lookup file, test helper, or Torch installation is needed for
+the CPU generator. The schema is
+`planar_488_propagated_round_targets_prototype_v1`.
+
+Read these files in order:
+
+1. [`native_propagation.py`](native_propagation.py) observes isolated faults
+   after reset noise and in fixed Hadamard coordinates. The shared Stim
+   compiler still owns fault injection and circuit execution.
+2. [`propagated_fault_targets.py`](propagated_fault_targets.py) groups complete
+   categorical outcomes by their detector and logical effects. It prefers
+   single-head matches, otherwise chooses a local spatial/record group.
+3. [`propagated_round_targets.py`](propagated_round_targets.py) combines groups
+   by XOR, then reduces each combined spatial frame by stabilizers.
+4. [`gpu_round_reduction.py`](gpu_round_reduction.py) applies that same ordered
+   reduction on CUDA through `GpuNativeSampler`.
+
+The physical sampler, nine input channels, native correction map, and cleanup
+pipeline stay the same. Applying every teacher correction preserves the exact
+physical residual, including flags and the logical observable. Applying an
+independent subset of heads does not guarantee removal of whole physical
+faults. Correct teacher reconstruction is therefore insufficient to claim a
+useful learned pre-decoder. Tests check distance-3 memory settings; allocated
+source-equivalence checks also cover distance 7.
+
+To generate a small CPU batch:
+
+```python
+from training_data.planar_488.native_sampling import build_native_training_case
+
+case = build_native_training_case(
+    3, 3, "Z", 0, .001, target_protocol="propagated_round_prototype",
+)
+batch = case.sample(shots=32, seed=27182855000300)
+```
+
+To select it explicitly for GPU training on Della:
+
+```bash
+sbatch scripts/train_native.sbatch --target-protocol propagated_round_prototype
+```
+
+This is an experimental option. It does not change the default target protocol
+or establish lower logical error rates. Its checkpoints use a separate schema
+and cannot be loaded as whole-fault, Pauli-factor, or six-input checkpoints.
 
 ## Train native whole-fault targets
 

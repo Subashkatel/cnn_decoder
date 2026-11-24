@@ -53,7 +53,7 @@ class NativeConfigurationTests(unittest.TestCase):
         self.assertEqual(native_checkpoint_format(configuration).training_schema, WHOLE_FAULT_SCHEMA)
 
     def test_self_contained_discovery_checks_protocol_and_preserves_old_recipes(self):
-        for protocol in ("whole_fault", "pauli_factor"):
+        for protocol in ("whole_fault", "pauli_factor", "propagated_round_prototype"):
             with self.subTest(protocol=protocol), tempfile.TemporaryDirectory() as directory:
                 configuration = NativeTrainingConfiguration(target_protocol=protocol, ema_decay=0)
                 recorded = record_native_configuration(configuration)

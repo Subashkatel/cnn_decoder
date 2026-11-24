@@ -50,6 +50,11 @@ class GpuNativeSampler:
         combined = torch.cat((detector_effects, logical_effects), dim=1)
         self.correction_values = combined.to(torch.float32)
         self.detector_count = case.physical_case.circuit.num_detectors
+        self.target_reduction = None
+        if getattr(case.targets, "requires_spatial_reduction", False):
+            from training_data.planar_488.gpu_round_reduction import SpatialTargetReduction
+
+            self.target_reduction = SpatialTargetReduction(case, self.device)
 
     def encode_inputs(self, detectors):
         """The physical detector stream is copied into nine known input channels."""
@@ -80,6 +85,8 @@ class GpuNativeSampler:
 
     def _encode_physical(self, physical):
         values = self._target_values(physical.codes)
+        if self.target_reduction is not None:
+            values = self.target_reduction.cuda(values)
         inputs = self.encode_inputs(physical.detectors)
         labels = torch.zeros(
             (len(values), *self.target_mask.shape), dtype=torch.float32,
