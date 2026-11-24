@@ -381,13 +381,39 @@ improvement in logical error rate.
 After `bash scripts/setup_gpu_cleanup.sh`, submit a completed native run:
 
 ```bash
-sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
+sbatch scripts/compare_native.sbatch \
+    .runtime/native/TRAIN_JOB_ID .runtime/native_comparisons/my_run
 ```
 
 The comparison prepares validation predictions, selects the checkpoint and
 correction thresholds by actual cleanup outcomes, then generates separate final
 trials. All native detectors, including flags, and full logical correction
 effects are retained. The default backend is NVIDIA GPU BP with JOBS cleanup.
+
+Large checkpoint and threshold sweeps can need several allocations. Preparation
+saves complete physical cases; cleanup saves predictions after each original
+64-row backend batch. Exit code 75 means progress was saved and the comparison
+needs another allocation. Keep the same source, environments, settings and
+explicit output directory, then resume:
+
+```bash
+NATIVE_RESUME=1 sbatch scripts/compare_native.sbatch \
+    .runtime/native/TRAIN_JOB_ID .runtime/native_comparisons/my_run
+```
+
+Only run one writer for that output directory. Resume verifies saved content
+hashes and the original request, skips completed work, and publishes a selection
+only after every validation condition finishes. It retains the original global
+nonzero packing for the packed preset and physical batch positions for the
+ordinary preset. It never infers logical success from zero detectors. Direct
+phase commands accept `--resume` and `--seconds`; the launcher shares a
+42-minute work budget across phases and leaves three minutes before the job
+limit. Work stops at a complete case or cleanup batch boundary.
+
+Resumed cleanup times sum measured batches across allocations. Extra warmups,
+integrity checks and progress IO are excluded from that sum. These times
+support validation selection; use matched repeated full-cohort measurements
+for a runtime improvement claim.
 
 To evaluate whole-shot acceptance with packed GPU cleanup:
 

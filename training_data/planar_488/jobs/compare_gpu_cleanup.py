@@ -90,7 +90,7 @@ def select_neural_candidate(candidates, preset):
     return select_candidate(neural)
 
 
-def select_on_validation(prepared_directory, prepared, report, report_path, presets):
+def select_on_validation(prepared_directory, prepared, report, report_path, presets, *, measure=decode_batch):
     """Reuse each GPU decoder for all policies of one physical case."""
     checkpoints = prepared["checkpoints"]
     for preset in presets:
@@ -105,7 +105,7 @@ def select_on_validation(prepared_directory, prepared, report, report_path, pres
         for case_index, reference in enumerate(checkpoints[0]["validation"]):
             circuit, arrays = read_prepared_case(prepared_directory, checkpoints[0], reference)
             cleanup = NvidiaCleanup(circuit, preset, batch_size=64)
-            raw = decode_batch(cleanup, arrays["original_detectors"], arrays["original_logical"])
+            raw = measure(cleanup, arrays["original_detectors"], arrays["original_logical"])
             baseline.append(raw)
             for checkpoint in checkpoints:
                 case = checkpoint["validation"][case_index]
@@ -117,7 +117,7 @@ def select_on_validation(prepared_directory, prepared, report, report_path, pres
                     if policy == "abstain":
                         measured = raw
                     else:
-                        measured = decode_batch(
+                        measured = measure(
                             cleanup, candidate_arrays["detectors__" + policy],
                             candidate_arrays["logical__" + policy],
                         )
@@ -140,7 +140,7 @@ def select_on_validation(prepared_directory, prepared, report, report_path, pres
     write_report(report_path, report)
 
 
-def evaluate_choice(prepared_directory, prepared, selection):
+def evaluate_choice(prepared_directory, prepared, selection, *, measure=decode_batch):
     checkpoint = next(item for item in prepared["checkpoints"] if item["name"] == selection["checkpoint"])
     original_cases = []
     corrected_cases = []
@@ -148,13 +148,13 @@ def evaluate_choice(prepared_directory, prepared, selection):
     for case in checkpoint["test"]:
         circuit, arrays = read_prepared_case(prepared_directory, checkpoint, case)
         cleanup = NvidiaCleanup(circuit, selection["preset"], batch_size=64)
-        original = decode_batch(cleanup, arrays["original_detectors"], arrays["original_logical"])
+        original = measure(cleanup, arrays["original_detectors"], arrays["original_logical"])
         original_cases.append(original)
         if selection["policy"] == "abstain":
             corrected_cases.append(original)
         else:
             policy = selection["policy"]
-            corrected = decode_batch(cleanup, arrays["detectors__" + policy], arrays["logical__" + policy])
+            corrected = measure(cleanup, arrays["detectors__" + policy], arrays["logical__" + policy])
             corrected_cases.append(corrected)
             overhead += case["policy_predecoder_seconds"][policy]
         del cleanup

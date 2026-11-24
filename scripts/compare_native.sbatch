@@ -20,6 +20,7 @@ export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export PYTHONDONTWRITEBYTECODE=1
+export PYTHONNOUSERSITE=1
 TRAINING_PYTHON="${TRAINING_PYTHON:-$PWD/.venv/bin/python}"
 GPU_CLEANUP_PYTHON="${GPU_CLEANUP_PYTHON:-$PWD/.venv-gpu-cleanup/bin/python}"
 NATIVE_TRAINING_DIRECTORY="$1"
@@ -30,6 +31,21 @@ NATIVE_PHYSICAL_CHUNK_SIZE="${NATIVE_PHYSICAL_CHUNK_SIZE:-128}"
 NATIVE_INFERENCE_BATCH_SIZE="${NATIVE_INFERENCE_BATCH_SIZE:-128}"
 NATIVE_INFERENCE_PRECISION="${NATIVE_INFERENCE_PRECISION:-fp32}"
 NATIVE_CLEANUP_PRESET="${NATIVE_CLEANUP_PRESET:-bp10-minllr-jobs}"
+NATIVE_JOB_SECONDS="${NATIVE_JOB_SECONDS:-2520}"
+NATIVE_RESUME_ARGUMENTS=()
+if [[ "${NATIVE_RESUME:-0}" == 1 ]]; then
+    NATIVE_RESUME_ARGUMENTS=(--resume)
+fi
+NATIVE_STARTED_SECONDS=$SECONDS
+
+run_stage() {
+    local remaining_seconds=$((NATIVE_JOB_SECONDS - SECONDS + NATIVE_STARTED_SECONDS))
+    if (( remaining_seconds < 180 )); then
+        printf 'Comparison saved. Resume with the same output directory.\n'
+        exit 75
+    fi
+    srun --cpu-bind=cores "$@" --seconds "$remaining_seconds" "${NATIVE_RESUME_ARGUMENTS[@]}"
+}
 NATIVE_SETUP_ARGUMENTS=()
 if [[ -n "${NATIVE_SETUP_CACHE:-}" ]]; then
     NATIVE_SETUP_ARGUMENTS=(--setup-cache "$NATIVE_SETUP_CACHE")
@@ -40,7 +56,7 @@ if [[ -n "${NATIVE_CORRECTION_POLICIES:-}" ]]; then
     NATIVE_POLICY_ARGUMENTS=(--policies "${NATIVE_POLICY_NAMES[@]}")
 fi
 
-srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
+run_stage "$TRAINING_PYTHON" -u -B \
     -m training_data.planar_488.jobs.prepare_native_comparison \
     --training-output "$NATIVE_TRAINING_DIRECTORY" \
     --output "$NATIVE_COMPARISON_OUTPUT/validation" \
@@ -51,13 +67,13 @@ srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     "${NATIVE_SETUP_ARGUMENTS[@]}" \
     "${NATIVE_POLICY_ARGUMENTS[@]}"
 
-srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
+run_stage "$GPU_CLEANUP_PYTHON" -u -B \
     -m training_data.planar_488.jobs.compare_native \
     --prepared "$NATIVE_COMPARISON_OUTPUT/validation" \
     --output "$NATIVE_COMPARISON_OUTPUT/selection" --phase select \
     --presets "$NATIVE_CLEANUP_PRESET"
 
-srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
+run_stage "$TRAINING_PYTHON" -u -B \
     -m training_data.planar_488.jobs.prepare_native_comparison \
     --training-output "$NATIVE_TRAINING_DIRECTORY" \
     --output "$NATIVE_COMPARISON_OUTPUT/test" \
@@ -68,7 +84,7 @@ srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     --inference-precision "$NATIVE_INFERENCE_PRECISION" \
     "${NATIVE_SETUP_ARGUMENTS[@]}"
 
-srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
+run_stage "$GPU_CLEANUP_PYTHON" -u -B \
     -m training_data.planar_488.jobs.compare_native \
     --prepared "$NATIVE_COMPARISON_OUTPUT/test" \
     --output "$NATIVE_COMPARISON_OUTPUT/comparison" \

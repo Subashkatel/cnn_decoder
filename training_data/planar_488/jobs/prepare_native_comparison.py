@@ -1,6 +1,7 @@
 """Prepare native validation trials or fresh final trials after a frozen selection."""
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,7 @@ from training_data.planar_488.jobs.native_configuration import NativeTrainingCon
 from training_data.planar_488.jobs.native_configuration import native_checkpoint_format, record_native_configuration
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record
 from training_data.planar_488.jobs.runtime import require_cuda_allocation
+from training_data.planar_488.jobs.runtime import RunBudget
 from training_data.planar_488.jobs.train_native import build_samplers, verify_sampler
 from training_data.planar_488.learning import load_model_weights
 from training_data.planar_488.model import build_predecoder
@@ -20,7 +22,8 @@ from training_data.planar_488.native_comparison import read_native_training_repo
 from training_data.planar_488.native_inference import apply_native_policy, predict_native
 from training_data.planar_488.native_setup_cache import NativeSetupCache
 from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS, native_execution
-from training_data.reports import file_hash, recorded_attempt, write_report
+from training_data.planar_488.comparison import read_prepared_case
+from training_data.reports import file_hash, recorded_attempt, source_tree_hash, write_report
 
 
 def checkpoints_and_policies(training, phase, selection, steps, requested_policies=None):
@@ -84,6 +87,32 @@ def initial_case_storage(entries, per_entry):
         policy_seconds[name] = {policy: 0. for policy in policies}
         modified_shots[name] = {policy: 0 for policy in policies}
     return arrays_by_checkpoint, policy_seconds, modified_shots
+
+
+def restore_preparation(path, request):
+    """Reuse only complete physical cases belonging to the exact original request."""
+    report = json.loads(path.read_text())
+    if report.get("preparation_request") != request:
+        raise ValueError("Preparation resume request changed or is unbound")
+    phase = request["phase"]
+    counts = {len(checkpoint[phase]) for checkpoint in report["checkpoints"]}
+    if len(counts) != 1:
+        raise ValueError("Prepared checkpoints have different completed case counts")
+    completed = counts.pop()
+    if not 0 <= completed <= len(CASES):
+        raise ValueError("Prepared case count exceeds the native cohort")
+    for checkpoint, requested in zip(report["checkpoints"], request["checkpoints"], strict=True):
+        if checkpoint["name"] != requested["name"]:
+            raise ValueError("Prepared snapshot order changed")
+        if checkpoint["checkpoint_sha256"] != requested["sha256"]:
+            raise ValueError("Prepared snapshot weights changed")
+        for case_index, case in enumerate(checkpoint[phase]):
+            if (case["basis"], case["start_phase"]) != CASES[case_index]:
+                raise ValueError("Prepared native case order changed")
+            read_prepared_case(path.parent, checkpoint, case)
+    if report["status"] == "prepared" and completed != len(CASES):
+        raise ValueError("A prepared report must include every native case")
+    return report, completed
 
 
 def prepare_case(arguments, configuration, entries, per_entry, case_index, sampler):
@@ -153,6 +182,9 @@ def prepare_case(arguments, configuration, entries, per_entry, case_index, sampl
 
 def run(arguments):
     device = require_cuda_allocation()
+    if arguments.seconds <= 0:
+        raise ValueError("Preparation budget must be positive")
+    budget = RunBudget(arguments.seconds)
     if min(arguments.shots_per_case, arguments.chunk_size, arguments.inference_batch_size) < 1:
         raise ValueError("Shot counts, chunk size and inference batch size must be positive")
     chunk_count = (arguments.shots_per_case + arguments.chunk_size - 1) // arguments.chunk_size
@@ -180,11 +212,11 @@ def run(arguments):
     entries, per_entry = checkpoints_and_policies(
         training, arguments.phase, selection, arguments.steps, arguments.policies,
     )
-    arguments.output.mkdir(parents=True, exist_ok=False)
+    arguments.output.mkdir(parents=True, exist_ok=arguments.resume)
     policies = {}
     checkpoints = []
     for entry in entries:
-        (arguments.output / entry["name"]).mkdir()
+        (arguments.output / entry["name"]).mkdir(exist_ok=arguments.resume)
         policies.update(per_entry[entry["name"]])
         checkpoints.append({
             "name": entry["name"], "training_step": entry["step"],
@@ -192,12 +224,22 @@ def run(arguments):
             "validation": [], "test": [],
         })
     checkpoint_format = native_checkpoint_format(configuration)
+    request = {
+        "phase": arguments.phase, "shots_per_case": arguments.shots_per_case,
+        "execution": execution, "training_report_sha256": training_hash,
+        "configuration": record_native_configuration(configuration),
+        "selection_sha256": file_hash(arguments.selection) if selection is not None else None,
+        "checkpoints": [{"name": entry["name"], "sha256": entry["sha256"]} for entry in entries],
+        "policies_by_checkpoint": per_entry,
+        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[1]),
+    }
     report = {
         "comparison_schema": NATIVE_COMPARISON_SCHEMA,
         "training_schema": checkpoint_format.training_schema,
         "embedding": checkpoint_format.embedding,
         "status": "preparing", "phase": arguments.phase,
         "execution": execution,
+        "preparation_request": request,
         "checkpoints": checkpoints, "policies": policies,
         "training_report_sha256": training_hash,
         "selection_report_sha256": file_hash(arguments.selection) if selection is not None else None,
@@ -205,8 +247,19 @@ def run(arguments):
         "sampling_scope": "Every checkpoint receives identical full native SI1000 categorical source draws. Validation and final testing use disjoint reserved streams. Repeating a command with the same configuration and chunk size repeats the cohort.",
     }
     report_path = arguments.output / "prepared.json"
-    with recorded_attempt(report_path, report):
+    completed_cases = 0
+    if arguments.resume and report_path.exists():
+        report, completed_cases = restore_preparation(report_path, request)
+        if report["status"] == "prepared":
+            print("Native preparation already completed", flush=True)
+            return 0
+        checkpoints = report["checkpoints"]
+    report["status"] = "preparing"
+    with recorded_attempt(report_path, report), budget.handle_signals():
         configure_precision(tf32=configuration.tf32)
+        if budget.expired():
+            report["status"] = "checkpointed"
+            return 75
         cache = None
         if arguments.setup_cache is not None:
             cache = NativeSetupCache(arguments.setup_cache)
@@ -217,6 +270,11 @@ def run(arguments):
             sampler.physical_sampler.response_storage_record() for sampler in samplers
         ]
         for case_index, sampler in enumerate(samplers):
+            if case_index < completed_cases:
+                continue
+            if budget.expired():
+                report["status"] = "checkpointed"
+                return 75
             metadata = prepare_case(arguments, configuration, entries, per_entry, case_index, sampler)
             for checkpoint in checkpoints:
                 checkpoint[arguments.phase].append(metadata[checkpoint["name"]])
@@ -224,6 +282,7 @@ def run(arguments):
             print(f"Prepared native {arguments.phase} case {case_index}", flush=True)
         report["environment"] = environment_record(device)
         report["status"] = "prepared"
+    return 0
 
 
 def main():
@@ -239,7 +298,9 @@ def main():
     parser.add_argument("--inference-precision", choices=NATIVE_INFERENCE_PRECISIONS, default="fp32")
     parser.add_argument("--policies", choices=tuple(NATIVE_CORRECTION_POLICIES), nargs="+")
     parser.add_argument("--steps", type=int, nargs="+")
-    run(parser.parse_args())
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--seconds", type=float, default=2400.)
+    raise SystemExit(run(parser.parse_args()))
 
 
 if __name__ == "__main__":

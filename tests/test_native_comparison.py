@@ -6,8 +6,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+
 from training_data.planar_488.jobs.compare_native import record_native_choices
-from training_data.planar_488.jobs.prepare_native_comparison import checkpoints_and_policies
+from training_data.planar_488.jobs.prepare_native_comparison import checkpoints_and_policies, restore_preparation
 from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
 from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIES, NATIVE_MEMORY_CASES
 from training_data.planar_488.native_comparison import read_frozen_selection, selected_policies
@@ -33,6 +35,46 @@ def selected_record():
 
 
 class NativeComparisonTests(unittest.TestCase):
+    def test_preparation_resume_checks_request_and_complete_case_contents(self):
+        request = {
+            "phase": "validation", "shots_per_case": 3,
+            "checkpoints": [{"name": "snapshot", "sha256": "weights"}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            snapshot = root / "snapshot"
+            snapshot.mkdir()
+            arrays_path = snapshot / "case.npz"
+            circuit_path = snapshot / "case.stim"
+            np.savez_compressed(arrays_path, original_detectors=np.zeros((3, 1), dtype=bool))
+            circuit_path.write_text("R 0\nM 0\nDETECTOR rec[-1]\n")
+            case = {
+                "basis": "X", "start_phase": 0, "arrays": arrays_path.name,
+                "arrays_sha256": file_hash(arrays_path), "circuit": circuit_path.name,
+                "circuit_sha256": file_hash(circuit_path),
+            }
+            report = {
+                "status": "checkpointed", "preparation_request": request,
+                "checkpoints": [{"name": "snapshot", "checkpoint_sha256": "weights", "validation": [case]}],
+            }
+            path = root / "prepared.json"
+            path.write_text(json.dumps(report))
+            restored, completed = restore_preparation(path, request)
+            self.assertEqual(completed, 1)
+            self.assertEqual(restored, report)
+            changed = dict(request, shots_per_case=4)
+            with self.assertRaisesRegex(ValueError, "request changed"):
+                restore_preparation(path, changed)
+            report["status"] = "prepared"
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "every native case"):
+                restore_preparation(path, request)
+            report["status"] = "checkpointed"
+            path.write_text(json.dumps(report))
+            arrays_path.write_bytes(b"damaged final bytes")
+            with self.assertRaisesRegex(ValueError, "arrays changed"):
+                restore_preparation(path, request)
+
     def test_deployment_requires_both_zero_paired_worsenings_and_a_time_gain(self):
         candidates = []
         settings = (
