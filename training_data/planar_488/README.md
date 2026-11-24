@@ -129,6 +129,14 @@ flips, spatial/temporal targets, and original detector and logical arrays.
 JSON records schema, target protocol, anchors, source hashes, and conventions.
 The NumPy/Stim notebook can inspect these without Torch.
 
+[`categorical_noise.py`](categorical_noise.py) samples complete physical channel
+outcomes, including all fifteen two-qubit Paulis. For source-level checks,
+[`noise_response.py`](noise_response.py) compiles their exact detector and
+logical effects directly from the circuit. `compile_noise_responses(circuit)`
+returns a table whose `evaluate_codes(source_codes)` method reproduces those
+effects by binary parity. This needs no saved simulation cache and does not
+define or change the training labels.
+
 ## Train and evaluate in separate jobs
 
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,
