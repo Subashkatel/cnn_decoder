@@ -14,7 +14,8 @@ import torch
 
 from training_data.planar_488.dependencies import load_nvidia_module
 from training_data.planar_488.jobs.configuration import PilotConfiguration, make_batch
-from training_data.planar_488.jobs.runtime import RunBudget, configure_precision
+from training_data.budget import RunBudget
+from training_data.planar_488.jobs.runtime import configure_precision
 from training_data.planar_488.jobs import train as train_job
 from training_data.planar_488.jobs.train import finalize_training, fit_model
 from training_data.planar_488.jobs.train import initial_report, prepare_session

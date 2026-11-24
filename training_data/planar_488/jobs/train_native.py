@@ -15,7 +15,8 @@ from training_data.planar_488.gpu_native_sampling import GpuNativeSampler
 from training_data.planar_488.jobs.native_configuration import CASES, discover_native_configuration
 from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
 from training_data.planar_488.jobs.native_configuration import native_checkpoint_format, record_native_configuration
-from training_data.planar_488.jobs.runtime import RunBudget, STOPPED_EARLY_EXIT_CODE
+from training_data.budget import RunBudget
+from training_data.planar_488.jobs.runtime import STOPPED_EARLY_EXIT_CODE
 from training_data.planar_488.jobs.runtime import compare_backends, configure_precision
 from training_data.planar_488.jobs.runtime import environment_record, require_cuda_allocation
 from training_data.planar_488.learning import load_checkpoint

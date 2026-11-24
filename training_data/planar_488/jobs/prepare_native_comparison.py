@@ -11,7 +11,7 @@ from training_data.planar_488.jobs.native_configuration import NativeTrainingCon
 from training_data.planar_488.jobs.native_configuration import native_checkpoint_format, record_native_configuration
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record
 from training_data.planar_488.jobs.runtime import require_cuda_allocation
-from training_data.planar_488.jobs.runtime import RunBudget
+from training_data.budget import RunBudget
 from training_data.planar_488.jobs.train_native import build_samplers, verify_sampler
 from training_data.planar_488.learning import load_model_weights
 from training_data.planar_488.model import build_predecoder
@@ -231,7 +231,7 @@ def run(arguments):
         "selection_sha256": file_hash(arguments.selection) if selection is not None else None,
         "checkpoints": [{"name": entry["name"], "sha256": entry["sha256"]} for entry in entries],
         "policies_by_checkpoint": per_entry,
-        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[1]),
+        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[2]),
     }
     report = {
         "comparison_schema": NATIVE_COMPARISON_SCHEMA,

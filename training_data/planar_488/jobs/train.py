@@ -16,7 +16,8 @@ from training_data.planar_488.evaluation import detector_event_counts
 from training_data.planar_488.jobs.configuration import BEST_CHECKPOINT_NAME, CASES
 from training_data.planar_488.jobs.configuration import TRAINING_REPORT_NAME, PilotConfiguration
 from training_data.planar_488.jobs.configuration import make_batch, read_training_report
-from training_data.planar_488.jobs.runtime import STOPPED_EARLY_EXIT_CODE, RunBudget
+from training_data.budget import RunBudget
+from training_data.planar_488.jobs.runtime import STOPPED_EARLY_EXIT_CODE
 from training_data.planar_488.jobs.runtime import compare_backends
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record
 from training_data.planar_488.jobs.runtime import require_cuda_allocation

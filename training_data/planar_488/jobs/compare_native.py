@@ -10,7 +10,7 @@ import numpy as np
 
 from training_data.planar_488.comparison import read_prepared_case, select_candidate
 from training_data.planar_488.cleanup_progress import CleanupProgress, ComparisonStopped
-from training_data.planar_488.jobs.runtime import RunBudget
+from training_data.budget import RunBudget
 from training_data.planar_488.jobs.compare_gpu_cleanup import evaluate_choice
 from training_data.planar_488.jobs.compare_gpu_cleanup import select_on_validation, validate_prepared
 from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
@@ -113,8 +113,7 @@ def comparison_binding(arguments, report):
         "prepared_sha256": report["prepared_sha256"],
         "selection_sha256": file_hash(arguments.selection) if arguments.selection is not None else None,
         "presets": arguments.presets if arguments.phase == "select" else None,
-        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[1]),
-        "reports_source_sha256": file_hash(Path(__file__).resolve().parents[2] / "reports.py"),
+        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[2]),
         "backend_files_sha256": backend_files,
         "decoder_version": report["decoder_version"],
         "gpu": report["gpu"], "numpy": np.__version__, "cupy": cupy.__version__,

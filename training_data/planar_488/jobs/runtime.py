@@ -1,15 +1,11 @@
-"""Shared Slurm/CUDA requirements, CPU/GPU agreement, provenance, and job time budgets."""
+"""Shared Slurm/CUDA requirements, CPU/GPU agreement and training provenance."""
 
-from contextlib import contextmanager
-from dataclasses import dataclass, field
 import json
 import os
 import platform
-import signal
 import socket
 import subprocess
 import sys
-import time
 
 import numpy as np
 import stim
@@ -182,33 +178,3 @@ def environment_record(device=None) -> dict:
             "cudnn": torch.backends.cudnn.version(),
         })
     return record
-
-
-@dataclass
-class RunBudget:
-    """Stop between bounded work units, including each cleanup-decoding shot."""
-
-    seconds: float
-    started: float = field(default_factory=time.monotonic)
-    stop_requested: bool = False
-
-    def expired(self) -> bool:
-        elapsed = time.monotonic() - self.started
-        out_of_time = elapsed >= self.seconds
-        return self.stop_requested or out_of_time
-
-    def request_stop(self, signum, frame) -> None:
-        self.stop_requested = True
-
-    @contextmanager
-    def handle_signals(self):
-        """Restore handlers after a run, including notebook and test invocations."""
-        previous_handlers = {}
-        for signal_number in (signal.SIGUSR1, signal.SIGTERM):
-            previous_handlers[signal_number] = signal.getsignal(signal_number)
-            signal.signal(signal_number, self.request_stop)
-        try:
-            yield self
-        finally:
-            for signal_number, handler in previous_handlers.items():
-                signal.signal(signal_number, handler)

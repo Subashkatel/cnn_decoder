@@ -17,7 +17,8 @@ from training_data.planar_488.evaluation import wilson_interval
 from training_data.planar_488.jobs.configuration import BEST_CHECKPOINT_NAME, CASES
 from training_data.planar_488.jobs.configuration import PilotConfiguration, make_batch
 from training_data.planar_488.jobs.configuration import read_training_report
-from training_data.planar_488.jobs.runtime import STOPPED_EARLY_EXIT_CODE, RunBudget
+from training_data.budget import RunBudget
+from training_data.planar_488.jobs.runtime import STOPPED_EARLY_EXIT_CODE
 from training_data.planar_488.jobs.runtime import environment_record, require_cpu_allocation
 from training_data.planar_488.learning import load_model_weights, predict_probabilities
 from training_data.planar_488.learning import probability_loss

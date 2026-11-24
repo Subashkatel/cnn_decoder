@@ -10,7 +10,8 @@ import time
 
 import numpy as np
 
-from training_data.planar_488.jobs.runtime import RunBudget, require_cpu_allocation
+from training_data.budget import RunBudget
+from training_data.planar_488.jobs.runtime import require_cpu_allocation
 from training_data.planar_488.native_comparison import NATIVE_MEMORY_CASES
 from training_data.planar_488.native_sampling import build_native_training_case
 from training_data.planar_488.native_setup_cache import TARGET_PROTOCOL, compiled_arrays

@@ -1,6 +1,8 @@
 """Continuations preserve backend slots, zero predictions and logical scoring."""
 
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -49,6 +51,19 @@ def detector_fixture():
 
 
 class CleanupProgressTests(unittest.TestCase):
+    def test_native_cleanup_cli_does_not_require_the_training_framework(self):
+        program = (
+            "import runpy, sys; sys.modules['torch'] = None; "
+            "sys.argv = ['compare_native', '--help']; "
+            "runpy.run_module('training_data.planar_488.jobs.compare_native', run_name='__main__')"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", program], capture_output=True,
+            text=True, timeout=5,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("--resume", completed.stdout)
+
     def test_fresh_decoder_resume_preserves_whole_cohort_groups_and_tail(self):
         detectors = detector_fixture()
         expected = np.zeros((len(detectors), 1), dtype=bool)

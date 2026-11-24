@@ -10,7 +10,8 @@ from training_data.planar_488.cleanup_decoder import decoder_identity
 from training_data.planar_488.comparison import decode_shots, paired_changes
 from training_data.planar_488.comparison import select_candidate, summarize_samples
 from training_data.planar_488.comparison import read_prepared_case as read_case
-from training_data.planar_488.jobs.runtime import RunBudget, environment_record
+from training_data.budget import RunBudget
+from training_data.planar_488.jobs.runtime import environment_record
 from training_data.planar_488.jobs.runtime import require_cpu_allocation
 from training_data.reports import file_hash, recorded_attempt, write_report
 
