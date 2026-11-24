@@ -36,6 +36,48 @@ class GpuNativeSamplingTests(unittest.TestCase):
             with self.subTest(schema=sampler.case.schema):
                 self.assert_batch_matches_cpu(sampler)
 
+    def test_identity_source_batch_has_no_errors_or_corrections(self):
+        for sampler in (self.sampler, self.factor_sampler):
+            with self.subTest(schema=sampler.case.schema):
+                source_count = len(sampler.case.response.locations)
+                codes = torch.zeros((3, source_count), dtype=torch.uint8, device=sampler.device)
+                batch = sampler.encode_codes(codes)
+                self.assertFalse(batch.labels.any().item())
+                self.assertFalse(batch.detectors.any().item())
+                self.assertFalse(batch.logical.any().item())
+
+    def test_equal_corrections_cancel_without_moving_between_shots(self):
+        for sampler in (self.sampler, self.factor_sampler):
+            with self.subTest(schema=sampler.case.schema):
+                first, second = self.matching_single_head_sources(sampler.case)
+                source_count = len(sampler.case.response.locations)
+                codes = torch.zeros((3, source_count), dtype=torch.uint8, device=sampler.device)
+                codes[1, first[0]] = first[1]
+                codes[1, second[0]] = second[1]
+                codes[2, first[0]] = first[1]
+                batch = sampler.encode_codes(codes)
+                self.assertFalse(batch.labels[:2].any().item())
+                self.assertEqual(batch.labels[2].sum().item(), 1.)
+                expected = sampler.case.encode_codes(codes.cpu().numpy())
+                np.testing.assert_array_equal(batch.labels.cpu().numpy(), expected.labels)
+
+    @staticmethod
+    def matching_single_head_sources(case):
+        """Find distinct allowed source outcomes with the same nonzero target."""
+        previous_sources = {}
+        for location, channel in enumerate(case.response.locations):
+            for code in channel.nonidentity_codes:
+                heads = case.targets.factor_heads[location, code]
+                matched = heads[heads >= 0]
+                if len(matched) != 1:
+                    continue
+                head = int(matched[0])
+                previous = previous_sources.get(head)
+                if previous is not None and previous[0] != location:
+                    return previous, (location, code)
+                previous_sources[head] = (location, code)
+        raise AssertionError("No two distinct sources share a native correction")
+
     def assert_batch_matches_cpu(self, sampler):
         batch = sampler.sample(shots=64, seed=27182845000500)
         source_codes = batch.source_codes.cpu().numpy()

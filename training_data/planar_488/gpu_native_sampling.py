@@ -36,6 +36,11 @@ class GpuNativeSampler:
         self.base_inputs = torch.as_tensor(case.layout.base_inputs, device=self.device)
         self.detector_positions = torch.as_tensor(case.layout.detector_positions, device=self.device)
         self.factor_heads = torch.as_tensor(case.targets.factor_heads, device=self.device)
+        identity_heads = self.factor_heads[:, 0]
+        identity_targets = identity_heads != -1
+        has_identity_targets = identity_targets.any()
+        if has_identity_targets.item():
+            raise ValueError("Identity sources must have empty native correction targets")
         self.source_indices = torch.arange(len(case.response.locations), device=self.device)
         self.head_count = len(case.layout.head_positions)
         if self.head_count >= 2**24:
@@ -54,17 +59,24 @@ class GpuNativeSampler:
         return inputs
 
     def _target_values(self, source_codes):
-        factors = self.factor_heads[self.source_indices, source_codes.long()]
-        outcomes = factors.flatten(start_dim=1)
-        matched = outcomes >= 0
-        indices = outcomes + 1
+        shots, locations = torch.where(source_codes != 0)
+        active_codes = source_codes[shots, locations].long()
+        heads = self.factor_heads[locations, active_codes]
+        matched = heads >= 0
+        row_width = self.head_count + 1
+        row_offsets = shots[:, None] * row_width
+        indices = row_offsets + heads + 1
         counts = torch.zeros(
-            (len(source_codes), self.head_count + 1), dtype=torch.int32,
+            len(source_codes) * row_width, dtype=torch.int32,
             device=self.device,
         )
-        # Index zero absorbs unmatched sources; their physical detector input is retained.
-        counts.scatter_add_(1, indices, matched.to(torch.int32))
-        return torch.remainder(counts[:, 1:], 2).bool()
+        # Each row's first entry absorbs unmatched active outcomes; physical inputs stay intact.
+        flat_indices = indices.flatten()
+        weights = matched.to(torch.int32)
+        flat_weights = weights.flatten()
+        counts.scatter_add_(0, flat_indices, flat_weights)
+        rows = counts.reshape(len(source_codes), row_width)
+        return torch.remainder(rows[:, 1:], 2).bool()
 
     def _encode_physical(self, physical):
         values = self._target_values(physical.codes)
