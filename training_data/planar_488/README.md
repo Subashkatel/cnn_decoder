@@ -256,11 +256,20 @@ case = build_native_training_case(
 batch = case.sample(shots=32, seed=27182855000300)
 ```
 
-To select it explicitly for GPU training on Della:
+For a compact Della run with 8,388,608 generated training examples:
 
 ```bash
-sbatch scripts/train_native.sbatch --target-protocol propagated_round_prototype
+sbatch scripts/train_native.sbatch \
+  --target-protocol propagated_round_prototype \
+  --model-profile compact_context --distance 7 --rounds 7 \
+  --training-probability .003 --probability .001 \
+  --batch-size 512 --steps 16384 --learning-rate .0001
 ```
+
+The training batch size is separate from the inference batch size. Record a
+`--seed-base` for each experiment and preserve the generated training report.
+Evaluate its saved checkpoints with the complete-only and packed-cleanup
+options in [the comparison guide](#select-and-test-native-cleanup).
 
 This is an experimental option. It does not change the default target protocol
 or establish lower logical error rates. Its checkpoints use a separate schema
