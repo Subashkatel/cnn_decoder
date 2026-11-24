@@ -137,6 +137,13 @@ returns a table whose `evaluate_codes(source_codes)` method reproduces those
 effects by binary parity. This needs no saved simulation cache and does not
 define or change the training labels.
 
+[`gpu_noise.py`](gpu_noise.py) provides `GpuNoiseSampler(response_table)` for
+CUDA sampling. Its `sample(shots=..., seed=...)` returns full source codes,
+detector flips, and logical flips as GPU tensors. Source codes retain each
+two-qubit channel's categorical correlation. CPU and GPU random generators have
+different streams; shared uniform draws provide the exact comparison between
+their channel mappings. This physical sampler does not supply training targets.
+
 ## Train and evaluate in separate jobs
 
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,
