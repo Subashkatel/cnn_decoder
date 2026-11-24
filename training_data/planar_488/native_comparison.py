@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDDING
+from training_data.planar_488.native_execution import native_execution
 from training_data.planar_488.native_protocol import native_target_protocol, native_target_schema
 from training_data.reports import file_hash
 
@@ -99,8 +100,8 @@ def validate_final_selection(prepared, selection_path):
     if file_hash(selection_path) != prepared.get("selection_report_sha256"):
         raise ValueError("Validation choices changed after final sample generation")
     selection = read_frozen_selection(selection_path, prepared["training_report_sha256"])
-    if selection.get("execution") != prepared.get("execution"):
-        raise ValueError("Inference or sampling batch size changed after validation")
+    if native_execution(selection) != native_execution(prepared):
+        raise ValueError("Inference precision or batch size changed after validation")
     if prepared.get("training_schema") != selection["training_schema"]:
         raise ValueError("Final samples and validation use different target protocols")
     per_checkpoint = selected_policies(selection)

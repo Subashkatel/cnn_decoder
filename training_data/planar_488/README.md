@@ -334,6 +334,7 @@ To evaluate whole-shot acceptance with packed GPU cleanup:
 ```bash
 NATIVE_CORRECTION_POLICIES="abstain complete_only_050" \
 NATIVE_CLEANUP_PRESET=bp10-minllr-jobs-packed \
+NATIVE_INFERENCE_PRECISION=fp16 \
 sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
 ```
 
@@ -357,6 +358,15 @@ of the training batch size. `NATIVE_PHYSICAL_CHUNK_SIZE` and
 final preparation rejects changes. Direct preparation commands expose the
 corresponding `--chunk-size` and `--inference-batch-size` options. Their
 `--policies` filter applies only to validation and always retains bypass.
+
+`NATIVE_INFERENCE_PRECISION=fp16` enables autocast only inside the neural
+network. Logits return to FP32 before sigmoid and thresholding; infinite or
+NaN half-precision logits abort inference. Physical sampling, geometry encoding
+and binary detector/logical corrections keep their existing arithmetic.
+The default `fp32` tensor path retains the training report's TF32 setting.
+Direct preparation uses `--inference-precision fp16`. Validation records the
+mode and final preparation rejects changing it. Because numerical predictions
+can change, compare actual logical outcomes as well as total time.
 
 Outputs are saved under `.runtime/native_comparisons/COMPARE_JOB_ID/`:
 `selection/comparison.json` freezes the validation choice;

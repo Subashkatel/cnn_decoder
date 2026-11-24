@@ -4,6 +4,8 @@ import time
 
 import torch
 
+from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS
+
 
 def gate_native_correction(original_detectors, residual_detectors, logical_change):
     """Keep a complete action only when every native detector, including flags, clears.
@@ -19,8 +21,10 @@ def gate_native_correction(original_detectors, residual_detectors, logical_chang
 
 
 @torch.no_grad()
-def predict_native(model, sampler, detectors, *, batch_size=128, warmup=False):
+def predict_native(model, sampler, detectors, *, batch_size=128, warmup=False, precision="fp32"):
     """Include host upload, known geometry, the CNN, and sigmoid probabilities."""
+    if precision not in NATIVE_INFERENCE_PRECISIONS:
+        raise ValueError("Unsupported native inference precision")
     if batch_size < 1 or len(detectors) < 1:
         raise ValueError("Native inference requires positive batch and shot counts")
     model.eval()
@@ -28,7 +32,16 @@ def predict_native(model, sampler, detectors, *, batch_size=128, warmup=False):
     def forward(values):
         device_values = torch.as_tensor(values, device=sampler.device)
         inputs = sampler.encode_inputs(device_values)
-        probabilities = torch.sigmoid(model(inputs))
+        use_fp16 = precision == "fp16"
+        with torch.autocast(device_type="cuda", dtype=torch.float16, enabled=use_fp16):
+            logits = model(inputs)
+        if use_fp16:
+            finite_logits = torch.isfinite(logits)
+            if not finite_logits.all().item():
+                raise RuntimeError("The FP16 network produced nonfinite logits")
+        # Half-precision sigmoid can round a small positive logit to exactly 0.5.
+        logits = logits.float()
+        probabilities = torch.sigmoid(logits)
         return device_values, probabilities
 
     if warmup:

@@ -7,11 +7,15 @@ import torch
 
 from training_data.planar_488.gpu_native_sampling import GpuNativeSampler
 from training_data.planar_488.native_inference import apply_native_correction
-from training_data.planar_488.native_inference import apply_native_policy, gate_native_correction
+from training_data.planar_488.native_inference import apply_native_policy, gate_native_correction, predict_native
 from training_data.planar_488.native_sampling import build_native_training_case
 
 
 class CompleteCorrectionAcceptanceTests(unittest.TestCase):
+    def test_unknown_precision_is_rejected_before_gpu_execution(self):
+        with self.assertRaisesRegex(ValueError, "inference precision"):
+            predict_native(None, None, None, precision="fp8")
+
     def test_unknown_acceptance_is_rejected_before_gpu_execution(self):
         with self.assertRaisesRegex(ValueError, "acceptance rule"):
             apply_native_correction(None, None, None, {"acceptance": "guess"})
@@ -50,6 +54,33 @@ class CompleteCorrectionAcceptanceTests(unittest.TestCase):
 
 @unittest.skipUnless(torch.cuda.is_available(), "Requires an allocated CUDA GPU")
 class NativeInferenceTests(unittest.TestCase):
+    def test_fp16_preserves_near_zero_logit_sign_and_rejects_overflow(self):
+        class HalfPrecisionLogits(torch.nn.Module):
+            def forward(self, inputs):
+                logits = torch.full_like(inputs[:, :4], 1e-4, dtype=torch.float16)
+                logits[:, 1::2] = -1e-4
+                return logits
+
+        class OverflowLogits(torch.nn.Module):
+            def forward(self, inputs):
+                return torch.full_like(inputs[:, :4], float("inf"), dtype=torch.float16)
+
+        case = build_native_training_case(3, 3, "Z", 1, .003)
+        sampler = GpuNativeSampler(case)
+        batch = sampler.physical_sampler.sample(shots=3, seed=27182849100000)
+        original = batch.detectors.cpu().numpy()
+        returned, probabilities, _ = predict_native(
+            HalfPrecisionLogits(), sampler, original, precision="fp16", batch_size=2,
+        )
+        self.assertEqual(probabilities.dtype, torch.float32)
+        self.assertTrue(torch.all(probabilities[:, ::2] > .5).item())
+        self.assertTrue(torch.all(probabilities[:, 1::2] < .5).item())
+        self.assertFalse(torch.is_autocast_enabled())
+        np.testing.assert_array_equal(returned.cpu().numpy(), original)
+        with self.assertRaisesRegex(RuntimeError, "nonfinite logits"):
+            predict_native(OverflowLogits(), sampler, original, precision="fp16")
+        self.assertFalse(torch.is_autocast_enabled())
+
     def test_teacher_probabilities_and_padding_produce_the_whole_source_witness(self):
         case = build_native_training_case(7, 3, "Z", 1, .003)
         sampler = GpuNativeSampler(case)

@@ -126,8 +126,15 @@ class NativeComparisonTests(unittest.TestCase):
                 "checkpoints": [{"name": "snapshot", "checkpoint_sha256": "weights-hash"}],
             }
             validate_final_selection(prepared, path)
+            prepared["execution"]["inference_precision"] = "fp32"
+            validate_final_selection(prepared, path)
+            prepared["execution"] = dict(execution)
             prepared["execution"]["inference_batch_size"] = 512
             with self.assertRaisesRegex(ValueError, "batch size changed"):
+                validate_final_selection(prepared, path)
+            prepared["execution"] = dict(execution)
+            prepared["execution"]["inference_precision"] = "fp16"
+            with self.assertRaisesRegex(ValueError, "precision"):
                 validate_final_selection(prepared, path)
             prepared["execution"] = dict(execution)
             prepared["checkpoints"][0]["checkpoint_sha256"] = "other-weights"

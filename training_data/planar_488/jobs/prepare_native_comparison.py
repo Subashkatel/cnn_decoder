@@ -18,6 +18,7 @@ from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIE
 from training_data.planar_488.native_comparison import read_frozen_selection
 from training_data.planar_488.native_comparison import read_native_training_report, selected_policies
 from training_data.planar_488.native_inference import apply_native_policy, predict_native
+from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS, native_execution
 from training_data.reports import file_hash, recorded_attempt, write_report
 
 
@@ -107,7 +108,7 @@ def prepare_case(arguments, configuration, entries, per_entry, case_index, sampl
             if name in models:
                 device_detectors, probabilities, inference_seconds = predict_native(
                     models[name], sampler, detectors, batch_size=arguments.inference_batch_size,
-                    warmup=first == 0,
+                    warmup=first == 0, precision=arguments.inference_precision,
                 )
             for policy, thresholds in per_entry[name].items():
                 if policy == "abstain":
@@ -138,6 +139,7 @@ def prepare_case(arguments, configuration, entries, per_entry, case_index, sampl
             "shots": arguments.shots_per_case, "seed": seed,
             "chunk_size": arguments.chunk_size,
             "inference_batch_size": arguments.inference_batch_size,
+            "inference_precision": arguments.inference_precision,
             "rng": "Torch CUDA Philox float64 categorical source draws",
             "seed_policy": "Reserved case stream; reset the generator to seed+chunk_index",
             "arrays": arrays_path.name, "arrays_sha256": file_hash(arrays_path),
@@ -163,13 +165,17 @@ def run(arguments):
     execution = {
         "physical_chunk_size": arguments.chunk_size,
         "inference_batch_size": arguments.inference_batch_size,
+        "inference_precision": arguments.inference_precision,
     }
     if arguments.phase == "test":
         if arguments.selection is None:
             raise ValueError("Final sample generation requires a frozen validation selection")
         selection = read_frozen_selection(arguments.selection, training_hash)
-        if selection.get("execution", execution) != execution:
-            raise ValueError("Inference or sampling batch size changed after validation")
+        selected_execution = native_execution(selection)
+        if selected_execution is None:
+            raise ValueError("Validation lacks execution settings; prepare and select validation again")
+        if selected_execution != execution:
+            raise ValueError("Inference precision or batch size changed after validation")
     entries, per_entry = checkpoints_and_policies(
         training, arguments.phase, selection, arguments.steps, arguments.policies,
     )
@@ -220,6 +226,7 @@ def main():
     parser.add_argument("--shots-per-case", type=int, required=True)
     parser.add_argument("--chunk-size", type=int, default=512)
     parser.add_argument("--inference-batch-size", type=int, default=128)
+    parser.add_argument("--inference-precision", choices=NATIVE_INFERENCE_PRECISIONS, default="fp32")
     parser.add_argument("--policies", choices=tuple(NATIVE_CORRECTION_POLICIES), nargs="+")
     parser.add_argument("--steps", type=int, nargs="+")
     run(parser.parse_args())
