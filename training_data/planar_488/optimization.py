@@ -26,10 +26,15 @@ class TrainingOptions:
 
 
 def validate_training_options(configuration) -> None:
-    """Reject invalid recipes before a GPU allocation does any training."""
+    """Validate a legacy recipe and its associated correction-label convention."""
+    validate_optimizer_options(configuration)
+    schema_for_protocol(configuration.target_protocol)
+
+
+def validate_optimizer_options(configuration) -> None:
+    """Validate a training recipe independently of its correction-label format."""
     if configuration.optimizer not in ("adamw", "lion"):
         raise ValueError("Optimizer must be adamw or lion")
-    schema_for_protocol(configuration.target_protocol)
     if not isinstance(configuration.tf32, bool):
         raise ValueError("TF32 must be explicitly enabled or disabled")
     if configuration.learning_rate_schedule not in ("constant", "warmup_then_decay"):

@@ -177,7 +177,41 @@ Inside a Slurm GPU allocation, create `GpuNativeSampler(case)` and call its
 Applying all teacher labels reconstructs the remaining physical noise after
 eligible sources are removed. It does not require an empty detector stream.
 
-## Train and evaluate in separate jobs
+## Train native whole-fault targets
+
+From the repository root, with the CUDA environment prepared, submit:
+
+```bash
+sbatch scripts/train_native.sbatch --model-profile compact_context
+```
+
+The job samples full physical noise and builds nine-channel inputs and native
+correction labels on its allocated GPU. Use `wide_context` for the wider
+six-layer model. Run settings and model snapshots are saved under
+`.runtime/native/JOB_ID/`. `report.json` records the physical configuration,
+independent seed streams, label format, input layout, and loss history.
+
+To resume a stopped run, keep its original output directory:
+
+```bash
+sbatch scripts/train_native.sbatch \
+    --output .runtime/native/JOB_ID \
+    --resume .runtime/native/JOB_ID/latest.pt
+```
+
+Resume reads the saved recipe and restores raw weights, averaged inference
+weights, optimizer state, and CPU/CUDA randomness. Different training recipes
+and older label/layout formats are rejected. An interrupted worker saves
+`latest.pt` and returns exit code 75 to indicate that another allocation is
+needed. The runtime budget may change between allocations.
+
+Use `python -m training_data.planar_488.jobs.train_native --help` for settings.
+Training loss measures prediction of the local targets. Checkpoint and threshold
+selection for decoding must use separate validation trials, followed by fresh
+final trials. This command does not run cleanup evaluation or establish an
+improvement in logical error rate.
+
+## Train and evaluate older round-local targets in separate jobs
 
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,
 then the selected cleanup decoder. The pilot launcher below uses Tesseract.

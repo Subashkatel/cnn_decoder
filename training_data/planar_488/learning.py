@@ -1,5 +1,6 @@
 """Readable optimizer, prediction, and resumable checkpoint operations."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,24 @@ from training_data.planar_488.tensors import EMBEDDING
 
 # Clipping keeps both log terms finite when a stored probability saturates.
 PROBABILITY_FLOOR = 1e-7
+
+
+@dataclass(frozen=True)
+class CheckpointFormat:
+    """The target semantics and tensor layout required by a checkpoint consumer."""
+
+    training_schema: str
+    embedding: str
+
+
+def expected_checkpoint_format(configuration, checkpoint_format):
+    """Legacy callers infer their historical format; new protocols pass it explicitly."""
+    if checkpoint_format is not None:
+        return checkpoint_format
+    if configuration is None:
+        raise ValueError("An explicit checkpoint format is required to discover saved settings")
+    return CheckpointFormat(schema_for_configuration(configuration), EMBEDDING)
+
 
 def batch_tensors(batch, device):
     """Move array or tensor inputs, labels, and their shared mask to one device."""
@@ -104,11 +123,12 @@ def estimate_head_priors(batches) -> np.ndarray:
 
 
 def save_checkpoint(path: Path, model, optimizer, step: int, configuration: dict,
-                    *, inference_model=None) -> None:
+                    *, inference_model=None, checkpoint_format: CheckpointFormat | None = None) -> None:
     """Save optimizer and RNG state as well as weights, using an atomic rename."""
+    expected_format = expected_checkpoint_format(configuration, checkpoint_format)
     checkpoint = {
-        "training_schema": schema_for_configuration(configuration),
-        "embedding": EMBEDDING,
+        "training_schema": expected_format.training_schema,
+        "embedding": expected_format.embedding,
         "configuration": configuration,
         "step": step,
         "model": model.state_dict(),
@@ -126,33 +146,43 @@ def save_checkpoint(path: Path, model, optimizer, step: int, configuration: dict
     temporary_path.replace(path)
 
 
-def read_checkpoint(path: Path, configuration: dict, device) -> dict:
-    """Load a checkpoint, rejecting one from different labels, embedding, or run settings."""
+def read_checkpoint(path: Path, configuration: dict | None, device,
+                    *, checkpoint_format: CheckpointFormat | None = None) -> dict:
+    """Validate labels/layout and any supplied settings before returning saved state.
+
+    An explicit format allows configuration discovery for self-contained resume.
+    Passing a configuration additionally requires exact agreement with it.
+    """
     checkpoint = torch.load(path, map_location=device, weights_only=True)
-    if checkpoint.get("training_schema") != schema_for_configuration(configuration):
+    expected_format = expected_checkpoint_format(configuration, checkpoint_format)
+    if checkpoint.get("training_schema") != expected_format.training_schema:
         raise ValueError("Checkpoint training schema differs from the current labels")
-    if checkpoint.get("embedding") != EMBEDDING:
+    if checkpoint.get("embedding") != expected_format.embedding:
         raise ValueError("Checkpoint grid embedding differs from the current tensors")
-    saved_configuration = normalized_configuration(checkpoint["configuration"])
-    requested_configuration = normalized_configuration(configuration)
+    saved_configuration = checkpoint["configuration"]
+    requested_configuration = saved_configuration if configuration is None else configuration
+    if checkpoint_format is None:
+        saved_configuration = normalized_configuration(saved_configuration)
+        requested_configuration = normalized_configuration(requested_configuration)
     if saved_configuration != requested_configuration:
         raise ValueError("Checkpoint configuration differs from this training run")
-    if saved_configuration["ema_decay"] > 0 and "inference_model" not in checkpoint:
+    if saved_configuration.get("ema_decay", 0) > 0 and "inference_model" not in checkpoint:
         raise ValueError("EMA checkpoint is missing its inference weights")
     return checkpoint
 
 
-def load_model_weights(path: Path, model, configuration: dict, device) -> None:
+def load_model_weights(path: Path, model, configuration: dict, device,
+                       *, checkpoint_format: CheckpointFormat | None = None) -> None:
     """Load only the weights, for evaluation that never resumes optimization."""
-    checkpoint = read_checkpoint(path, configuration, device)
+    checkpoint = read_checkpoint(path, configuration, device, checkpoint_format=checkpoint_format)
     inference_weights = checkpoint.get("inference_model", checkpoint["model"])
     model.load_state_dict(inference_weights)
 
 
 def load_checkpoint(path: Path, model, optimizer, configuration: dict, device,
-                    *, inference_model=None) -> int:
+                    *, inference_model=None, checkpoint_format: CheckpointFormat | None = None) -> int:
     """Continue the exact sampling step, optimizer state, and RNG stream of a training run."""
-    checkpoint = read_checkpoint(path, configuration, device)
+    checkpoint = read_checkpoint(path, configuration, device, checkpoint_format=checkpoint_format)
     model.load_state_dict(checkpoint["model"])
     optimizer.load_state_dict(checkpoint["optimizer"])
     if inference_model is not None:

@@ -23,9 +23,11 @@ file fingerprints. No original ZIP, separate source download, saved dataset,
 or access to the original workspace is required.
 
 Noah's source defines the native 4.8.8 circuit, noise channels, and measurement
-record maps. Our adapter uses Stim to propagate the sampled faults through that
-circuit and builds the per-round correction targets and model tensors. NVIDIA's
-configurable neural model and optimizer consume those tensors. The 6.6.6 data
+record maps. Our adapter uses Stim to propagate sampled faults through that
+circuit and builds local correction targets and model tensors. The native
+whole-fault path labels complete source outcomes that match one local action;
+unmatched faults remain in the input for cleanup. NVIDIA's configurable neural
+model and optimizer consume those tensors. The 6.6.6 data
 generator and pretrained weights cannot be substituted directly: the geometry,
 flag inputs, frame bookkeeping, and correction mapping differ. See the
 [planar guide](training_data/planar_488/README.md) for the conventions and checks.
@@ -94,7 +96,20 @@ python -m ipykernel install --user --name color-code-training-data \
 
 Select that kernel in VS Code. Clear notebook outputs before committing.
 
-## GPU training on Della
+## Native whole-fault GPU training on Della
+
+```bash
+sbatch scripts/train_native.sbatch --model-profile compact_context
+```
+
+This trains the nine-input native correction model on fresh full-noise GPU
+samples and saves resumable checkpoints under `.runtime/native/`. Use
+`wide_context` for the wider model. See the
+[native training guide](training_data/planar_488/README.md#train-native-whole-fault-targets)
+for continuation and the target semantics. Cleanup selection and final testing
+are separate from this training command.
+
+## Older round-local GPU training and comparisons
 
 Activate the environment and submit from the repository root:
 
