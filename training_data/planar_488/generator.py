@@ -193,7 +193,7 @@ def generate_dataset(
         "mask_policy": "observed temporal intervals; no commuting endpoint spatial supervision",
         "source_tree_sha256": source_hash,
         "source_status": (
-            "external Noah source installation; identified by source_tree_sha256"
+            "bundled Noah source; identified by source_tree_sha256"
         ),
         "circuit_sha256": circuit_hash,
         "versions": {

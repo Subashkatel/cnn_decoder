@@ -7,6 +7,20 @@ from pathlib import Path
 from training_data.paths import EXAMPLES_ROOT
 from training_data.planar_488.generator import generate_dataset
 from training_data.planar_488.label_protocol import DEFAULT_TARGET_PROTOCOL, SCHEMA_BY_PROTOCOL
+from training_data.planar_488.native_dataset import generate_native_dataset
+from training_data.planar_488.native_protocol import NATIVE_TARGET_SCHEMAS
+
+
+def add_case_arguments(parser, default_output):
+    """Share physical-case flags while keeping target protocols explicit per command."""
+    parser.add_argument("--distance", type=int, default=3)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--basis", choices=["X", "Z"], default="Z")
+    parser.add_argument("--start-phase", type=int, choices=[0, 1], default=0)
+    parser.add_argument("--shots", type=int, default=32)
+    parser.add_argument("--p", type=float, default=.001)
+    parser.add_argument("--seed", type=int, default=20261107)
+    parser.add_argument("--output", type=Path, default=default_output)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -16,25 +30,27 @@ def build_parser() -> argparse.ArgumentParser:
     training_parser = subcommands.add_parser(
         "noah-training", help="Generate verified 4.8.8 local targets and model tensors",
     )
-    training_parser.add_argument("--distance", type=int, default=3)
-    training_parser.add_argument("--rounds", type=int, default=3)
-    training_parser.add_argument("--basis", choices=["X", "Z"], default="Z")
-    training_parser.add_argument("--start-phase", type=int, choices=[0, 1], default=0)
-    training_parser.add_argument("--shots", type=int, default=32)
-    training_parser.add_argument("--p", type=float, default=.001)
-    training_parser.add_argument("--seed", type=int, default=20261107)
+    training_output = EXAMPLES_ROOT / "planar_488_training"
+    add_case_arguments(training_parser, training_output)
     training_parser.add_argument("--target-protocol", choices=tuple(SCHEMA_BY_PROTOCOL),
                                  default=DEFAULT_TARGET_PROTOCOL)
-    training_output = EXAMPLES_ROOT / "planar_488_training"
-    training_parser.add_argument("--output", type=Path, default=training_output)
+    native_parser = subcommands.add_parser(
+        "native-training", help="Export current nine-input native training tensors and physical labels",
+    )
+    native_output = EXAMPLES_ROOT / "planar_488_native"
+    add_case_arguments(native_parser, native_output)
+    native_parser.add_argument("--target-protocol", choices=tuple(NATIVE_TARGET_SCHEMAS),
+                               default="whole_fault")
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     arguments = parser.parse_args(argv)
+    generators = {"noah-training": generate_dataset, "native-training": generate_native_dataset}
+    export_dataset = generators[arguments.command]
     try:
-        report = generate_dataset(
+        report = export_dataset(
             distance=arguments.distance,
             rounds=arguments.rounds,
             basis=arguments.basis,

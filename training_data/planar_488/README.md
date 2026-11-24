@@ -123,6 +123,23 @@ that every target can be inferred accurately from a local observation window.
 
 ## Generate and inspect
 
+To inspect the nine-input tensors used by the native trainer:
+
+```bash
+python -m training_data native-training \
+  --distance 3 --rounds 3 --shots 32 \
+  --target-protocol propagated_round_prototype
+```
+
+[`native_dataset.py`](native_dataset.py) exports `trainX`, `trainY`, the mask,
+categorical source codes, detector/logical arrays, and each head's full effect.
+The NPZ also includes residual detectors and logicals after all teacher
+corrections. These are target checks, not predictions from a trained model.
+The accompanying `.stim` circuit and JSON metadata identify the code, noise,
+target schema, channel order, source versions, and file hashes. The default
+output is `.runtime/examples/planar_488_native/`. Torch is unnecessary for
+this CPU inspection. Run larger data exports inside a Slurm allocation.
+
 The older six-input export is available from the project root:
 
 ```bash
