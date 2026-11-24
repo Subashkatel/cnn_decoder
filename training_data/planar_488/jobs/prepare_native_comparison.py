@@ -207,6 +207,9 @@ def run(arguments):
     with recorded_attempt(report_path, report):
         configure_precision(tf32=configuration.tf32)
         samplers = build_samplers(configuration, configuration.probability, device)
+        report["physical_response_storage"] = [
+            sampler.physical_sampler.response_storage_record() for sampler in samplers
+        ]
         for case_index, sampler in enumerate(samplers):
             metadata = prepare_case(arguments, configuration, entries, per_entry, case_index, sampler)
             for checkpoint in checkpoints:

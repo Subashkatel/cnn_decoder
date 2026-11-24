@@ -114,6 +114,10 @@ samples and saves resumable checkpoints under `.runtime/native/`. Use
 for continuation and the target semantics. Cleanup selection and final testing
 are separate from this training command.
 
+Large physical response tables automatically use sparse GPU storage. Training
+reports record the chosen format and table memory. Source compilation and model
+memory remain part of the job budget.
+
 ## Select and test native GPU cleanup
 
 Install the separate GPU cleanup environment, then submit the complete native

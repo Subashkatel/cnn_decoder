@@ -168,6 +168,16 @@ two-qubit channel's categorical correlation. CPU and GPU random generators have
 different streams; shared uniform draws provide the exact comparison between
 their channel mappings. This physical sampler does not supply training targets.
 
+Physical response tables use dense storage up to 256 MiB and sparse output
+rows above that size. This bounds the large table allocation during multi-case
+setup while preserving the same source draws and detector/logical effects.
+Sparse storage is a memory tradeoff and can run more slowly. To choose storage
+explicitly, pass `response_storage="dense"` or `response_storage="sparse"` to
+`GpuNoiseSampler` or `GpuNativeSampler`. `response_storage_record()` on the
+physical sampler reports the selected format and table bytes. Native training
+and comparison reports record these choices; model and checkpoint semantics
+stay the same. CPU response and target compilation still runs during setup.
+
 [`native_corrections.py`](native_corrections.py) defines the experimental
 `native_measurement_anchors_v1` action basis. Its heads are spatial Z/X
 corrections and native X-plus-flag/Z record flips. `NativeCorrectionLayout`

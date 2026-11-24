@@ -3,10 +3,15 @@
 from dataclasses import dataclass
 
 import torch
+from scipy.sparse import csr_matrix, vstack
 
 from training_data.planar_488.categorical_noise import DEPOLARIZING_CODE_COUNTS
 from training_data.planar_488.categorical_noise import FIXED_PAULI_CODES
 from training_data.planar_488.noise_response import NoiseResponseTable
+
+
+# Native session setup can hold eight physical tables at once.
+MAX_DENSE_RESPONSE_BYTES = 256 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -24,9 +29,15 @@ class GpuNoiseSampler:
     The CPU compiler provides the physical oracle. Matrix products here sum
     binary integers before taking parity. FP32 represents these sums exactly
     when the number of response components is smaller than 2**24.
+
+    Auto storage keeps tables up to 256 MiB dense and uses sparse output rows
+    above that size. Both paths retain the same source draws and binary effects.
+    Sparse storage saves memory on local circuits and can be slower than dense.
     """
 
-    def __init__(self, response: NoiseResponseTable, device="cuda:0"):
+    def __init__(self, response: NoiseResponseTable, device="cuda:0", *, response_storage="auto"):
+        if response_storage not in ("auto", "dense", "sparse"):
+            raise ValueError("Physical response storage must be auto, dense, or sparse")
         self.device = torch.device(device)
         if self.device.type != "cuda" or not torch.cuda.is_available():
             raise RuntimeError("The physical GPU sampler requires a CUDA device")
@@ -47,10 +58,53 @@ class GpuNoiseSampler:
         self.fixed_codes = torch.tensor(fixed_codes, dtype=torch.uint8, device=self.device)
         nonzero_probabilities = self.probabilities > 0
         self.divisors = torch.where(nonzero_probabilities, self.probabilities, 1.)
+        self.requested_response_storage = response_storage
+        effect_count = response.detector_effects.size + response.logical_effects.size
+        self.dense_response_bytes = effect_count * 4
+        if response_storage == "auto":
+            large_table = self.dense_response_bytes > MAX_DENSE_RESPONSE_BYTES
+            response_storage = "sparse" if large_table else "dense"
+        self.response_storage = response_storage
+        self.response_values = self._build_response_values(response)
+
+    def _build_response_values(self, response):
+        if self.response_storage == "sparse":
+            return self._build_sparse_response(response)
         detector_effects = torch.as_tensor(response.detector_effects, device=self.device)
         logical_effects = torch.as_tensor(response.logical_effects, device=self.device)
         combined_effects = torch.cat((detector_effects, logical_effects), dim=1)
-        self.response_values = combined_effects.to(torch.float32)
+        return combined_effects.to(torch.float32)
+
+    def _build_sparse_response(self, response):
+        """Store output rows so sampling never materializes a dense physical table."""
+        detector_rows = csr_matrix(response.detector_effects.T)
+        logical_rows = csr_matrix(response.logical_effects.T)
+        output_rows = vstack((detector_rows, logical_rows), format="csr")
+        row_offsets = torch.as_tensor(output_rows.indptr, dtype=torch.int64, device=self.device)
+        component_indices = torch.as_tensor(output_rows.indices, dtype=torch.int64, device=self.device)
+        values = torch.as_tensor(output_rows.data, dtype=torch.float32, device=self.device)
+        return torch.sparse_csr_tensor(
+            row_offsets, component_indices, values,
+            size=output_rows.shape, device=self.device,
+        )
+
+    def response_storage_record(self) -> dict:
+        """Record actual table storage, excluding other sampler and model allocations."""
+        if self.response_storage == "sparse":
+            tensors = (
+                self.response_values.crow_indices(),
+                self.response_values.col_indices(),
+                self.response_values.values(),
+            )
+        else:
+            tensors = (self.response_values,)
+        matrix_bytes = sum(tensor.numel() * tensor.element_size() for tensor in tensors)
+        return {
+            "requested": self.requested_response_storage,
+            "selected": self.response_storage,
+            "matrix_bytes": matrix_bytes,
+            "dense_matrix_bytes": self.dense_response_bytes,
+        }
 
     def codes_from_uniforms(self, uniforms: torch.Tensor) -> torch.Tensor:
         """Map shared float64 draws to the same categorical outcomes as NumPy."""
@@ -88,7 +142,12 @@ class GpuNoiseSampler:
     def _effects_from_valid_codes(self, codes):
         selected = codes[:, self.component_locations]
         active = (selected & self.component_masks) != 0
-        counts = active.to(torch.float32) @ self.response_values
+        active_values = active.to(torch.float32)
+        if self.response_storage == "sparse":
+            output_counts = torch.sparse.mm(self.response_values, active_values.T)
+            counts = output_counts.T
+        else:
+            counts = active_values @ self.response_values
         effects = torch.remainder(counts, 2).bool()
         return GpuFaultBatch(
             codes=codes,

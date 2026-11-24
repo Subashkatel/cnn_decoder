@@ -29,7 +29,8 @@ class GpuNativeSamplingTests(unittest.TestCase):
             3, 3, "Z", 0, .003, target_protocol="propagated_round_prototype",
         )
         cls.round_sampler = GpuNativeSampler(round_case)
-        cls.samplers = (cls.sampler, cls.factor_sampler, cls.round_sampler)
+        cls.sparse_round_sampler = GpuNativeSampler(round_case, response_storage="sparse")
+        cls.samplers = (cls.sampler, cls.factor_sampler, cls.round_sampler, cls.sparse_round_sampler)
 
     @classmethod
     def tearDownClass(cls):

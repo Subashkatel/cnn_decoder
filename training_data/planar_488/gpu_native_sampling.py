@@ -28,9 +28,11 @@ class GpuNativeTrainingBatch:
 class GpuNativeSampler:
     """Reuse one physical response table and one masked native correction basis."""
 
-    def __init__(self, case: NativeTrainingCase, device="cuda:0"):
+    def __init__(self, case: NativeTrainingCase, device="cuda:0", *, response_storage="auto"):
         self.case = case
-        self.physical_sampler = GpuNoiseSampler(case.response, device=device)
+        self.physical_sampler = GpuNoiseSampler(
+            case.response, device=device, response_storage=response_storage,
+        )
         self.device = self.physical_sampler.device
         self.target_mask = torch.as_tensor(case.layout.target_mask, device=self.device)
         self.base_inputs = torch.as_tensor(case.layout.base_inputs, device=self.device)

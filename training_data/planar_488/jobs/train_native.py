@@ -96,6 +96,11 @@ def training_priors(samplers, configuration):
 def prepare_session(configuration, output, device, report, resume):
     samplers = build_samplers(configuration, configuration.training_probability, device)
     validation_samplers = build_samplers(configuration, configuration.probability, device)
+    report["physical_response_storage"] = {
+        "training": [sampler.physical_sampler.response_storage_record() for sampler in samplers],
+        "validation": [sampler.physical_sampler.response_storage_record()
+                       for sampler in validation_samplers],
+    }
     validation_batches = []
     for case_index, sampler in enumerate(validation_samplers):
         seed = configuration.sample_seed("loss_validation", case_index=case_index)
