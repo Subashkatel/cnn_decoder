@@ -21,7 +21,10 @@ from training_data.planar_488.native_inference import apply_native_policy, predi
 from training_data.reports import file_hash, recorded_attempt, write_report
 
 
-def checkpoints_and_policies(training, phase, selection, steps):
+def checkpoints_and_policies(training, phase, selection, steps, requested_policies=None):
+    """Limit validation work without allowing a final-cohort policy override."""
+    if phase == "test" and requested_policies is not None:
+        raise ValueError("Final policies must come from frozen validation choices")
     entries = training["checkpoints"]
     if steps is not None:
         requested = set(steps)
@@ -29,7 +32,13 @@ def checkpoints_and_policies(training, phase, selection, steps):
         if not requested <= available:
             raise ValueError("A requested snapshot is absent from the native training report")
         entries = [entry for entry in entries if entry["step"] in requested]
-    per_entry = {entry["name"]: dict(NATIVE_CORRECTION_POLICIES) for entry in entries}
+    policies = dict(NATIVE_CORRECTION_POLICIES)
+    if requested_policies is not None:
+        names = {"abstain", *requested_policies}
+        if not names <= set(policies):
+            raise ValueError("Unknown native correction policy")
+        policies = {name: thresholds for name, thresholds in policies.items() if name in names}
+    per_entry = {entry["name"]: dict(policies) for entry in entries}
     if phase == "test":
         per_entry = selected_policies(selection)
         available_names = {entry["name"] for entry in entries}
@@ -97,7 +106,7 @@ def prepare_case(arguments, configuration, entries, per_entry, case_index, sampl
             arrays[name]["original_logical"].append(logical)
             if name in models:
                 device_detectors, probabilities, inference_seconds = predict_native(
-                    models[name], sampler, detectors, batch_size=configuration.batch_size,
+                    models[name], sampler, detectors, batch_size=arguments.inference_batch_size,
                     warmup=first == 0,
                 )
             for policy, thresholds in per_entry[name].items():
@@ -128,6 +137,7 @@ def prepare_case(arguments, configuration, entries, per_entry, case_index, sampl
             "basis": case.basis, "start_phase": case.start_phase,
             "shots": arguments.shots_per_case, "seed": seed,
             "chunk_size": arguments.chunk_size,
+            "inference_batch_size": arguments.inference_batch_size,
             "rng": "Torch CUDA Philox float64 categorical source draws",
             "seed_policy": "Reserved case stream; reset the generator to seed+chunk_index",
             "arrays": arrays_path.name, "arrays_sha256": file_hash(arrays_path),
@@ -140,8 +150,8 @@ def prepare_case(arguments, configuration, entries, per_entry, case_index, sampl
 
 def run(arguments):
     device = require_cuda_allocation()
-    if arguments.shots_per_case < 1 or arguments.chunk_size < 1:
-        raise ValueError("Shot counts and chunk size must be positive")
+    if min(arguments.shots_per_case, arguments.chunk_size, arguments.inference_batch_size) < 1:
+        raise ValueError("Shot counts, chunk size and inference batch size must be positive")
     chunk_count = (arguments.shots_per_case + arguments.chunk_size - 1) // arguments.chunk_size
     if chunk_count >= CASE_SEED_SPACING:
         raise ValueError("Shot count exceeds the reserved independent chunk stream")
@@ -150,11 +160,19 @@ def run(arguments):
     configuration = NativeTrainingConfiguration(**training["configuration"])
     training_hash = file_hash(training_path)
     selection = None
+    execution = {
+        "physical_chunk_size": arguments.chunk_size,
+        "inference_batch_size": arguments.inference_batch_size,
+    }
     if arguments.phase == "test":
         if arguments.selection is None:
             raise ValueError("Final sample generation requires a frozen validation selection")
         selection = read_frozen_selection(arguments.selection, training_hash)
-    entries, per_entry = checkpoints_and_policies(training, arguments.phase, selection, arguments.steps)
+        if selection.get("execution", execution) != execution:
+            raise ValueError("Inference or sampling batch size changed after validation")
+    entries, per_entry = checkpoints_and_policies(
+        training, arguments.phase, selection, arguments.steps, arguments.policies,
+    )
     arguments.output.mkdir(parents=True, exist_ok=False)
     policies = {}
     checkpoints = []
@@ -172,10 +190,11 @@ def run(arguments):
         "training_schema": checkpoint_format.training_schema,
         "embedding": checkpoint_format.embedding,
         "status": "preparing", "phase": arguments.phase,
+        "execution": execution,
         "checkpoints": checkpoints, "policies": policies,
         "training_report_sha256": training_hash,
         "selection_report_sha256": file_hash(arguments.selection) if selection is not None else None,
-        "timing_scope": "Neural inference includes host detector upload, known nine-channel encoding, CNN/sigmoid, thresholds, masked native correction effects, residual XOR and host download. Sampling, model setup and file IO are excluded.",
+        "timing_scope": "Neural inference includes host detector upload, known nine-channel encoding, CNN/sigmoid, thresholds, masked native correction effects, optional complete-only acceptance, residual XOR and host download. Sampling, model setup, scoring against logical truth and file IO are excluded.",
         "sampling_scope": "Every checkpoint receives identical full native SI1000 categorical source draws. Validation and final testing use disjoint reserved streams. Repeating a command with the same configuration and chunk size repeats the cohort.",
     }
     report_path = arguments.output / "prepared.json"
@@ -200,6 +219,8 @@ def main():
     parser.add_argument("--selection", type=Path)
     parser.add_argument("--shots-per-case", type=int, required=True)
     parser.add_argument("--chunk-size", type=int, default=512)
+    parser.add_argument("--inference-batch-size", type=int, default=128)
+    parser.add_argument("--policies", choices=tuple(NATIVE_CORRECTION_POLICIES), nargs="+")
     parser.add_argument("--steps", type=int, nargs="+")
     run(parser.parse_args())
 

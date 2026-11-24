@@ -320,6 +320,35 @@ correction thresholds by actual cleanup outcomes, then generates separate final
 trials. All native detectors, including flags, and full logical correction
 effects are retained. The default backend is NVIDIA GPU BP with JOBS cleanup.
 
+To evaluate whole-shot acceptance with packed GPU cleanup:
+
+```bash
+NATIVE_CORRECTION_POLICIES="abstain complete_only_050" \
+NATIVE_CLEANUP_PRESET=bp10-minllr-jobs-packed \
+sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
+```
+
+`complete_only_050` thresholds every head at 0.5, then keeps the predicted
+action only if all residual detectors, including flags, are zero. Rejection
+restores both detector and logical effects. This is an optional inference
+rule in our adaptation. Zero detectors do not prove logical success.
+[`native_inference.py`](native_inference.py) exposes `apply_native_correction`
+without logical truth; `apply_native_policy` adds truth only for scoring.
+
+The packed preset uses the same BP/JOBS settings as `bp10-minllr-jobs`. It
+packs nonzero detector rows across batches and restores their original order.
+Zero rows reuse the backend's actual logical prediction and reliability flag.
+Both cleanup alone and the neural pipeline receive this same optimization.
+Packing and parity checks are included in cleanup time. Keep the ordinary
+preset when checking its per-shot equivalence on a new decoder configuration.
+
+The launcher uses physical chunks and inference batches of 128, independently
+of the training batch size. `NATIVE_PHYSICAL_CHUNK_SIZE` and
+`NATIVE_INFERENCE_BATCH_SIZE` override them. Validation records these settings;
+final preparation rejects changes. Direct preparation commands expose the
+corresponding `--chunk-size` and `--inference-batch-size` options. Their
+`--policies` filter applies only to validation and always retains bypass.
+
 Outputs are saved under `.runtime/native_comparisons/COMPARE_JOB_ID/`:
 `selection/comparison.json` freezes the validation choice;
 `comparison/comparison.json` reports the paired final outcomes and full pipeline

@@ -21,17 +21,12 @@ def decode_batch(cleanup, detectors, expected):
     chunk_size = 64
     cleanup.decode(detectors[:chunk_size])
     cleanup.cuda.deviceSynchronize()
-    logical = np.empty_like(expected, dtype=bool)
-    unreliable = np.zeros(len(detectors), dtype=bool)
     started = time.perf_counter()
-    for first_shot in range(0, len(detectors), chunk_size):
-        last_shot = min(first_shot + chunk_size, len(detectors))
-        decoded = cleanup.decode(detectors[first_shot:last_shot])
-        logical[first_shot:last_shot] = decoded.logical
-        unreliable[first_shot:last_shot] = decoded.unreliable
+    decoded = cleanup.decode(detectors)
     cleanup.cuda.deviceSynchronize()
     seconds = time.perf_counter() - started
-    wrong = np.any(logical != expected, axis=1)
+    wrong = np.any(decoded.logical != expected, axis=1)
+    unreliable = decoded.unreliable
     failed = wrong | unreliable
     samples = []
     for index in range(len(detectors)):

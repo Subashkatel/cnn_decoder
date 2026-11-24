@@ -109,6 +109,7 @@ def run(arguments):
         "decoder_version": importlib.metadata.version("cudaq-qec-cu12"),
         "training_report_sha256": prepared["training_report_sha256"],
         "prepared_sha256": file_hash(prepared_path), "candidates": [], "validation_baselines": {},
+        "execution": prepared.get("execution"),
         "timing_scope": prepared["timing_scope"] + " Cleanup includes host/device transfers and complete native parity verification in warmed batches of64. These single-run throughput measurements exclude circuit/decoder setup and do not establish feedback latency or timing uncertainty.",
     }
     report_path = arguments.output / "comparison.json"

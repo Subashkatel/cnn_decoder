@@ -1,0 +1,110 @@
+"""Packing preserves the external decoder's logical prediction and shot order."""
+
+from contextlib import ExitStack
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import stim
+
+from training_data.planar_488.nvidia_cleanup import NvidiaCleanup
+
+
+class ExternalDecoder:
+    """A deterministic hardware substitute with a nonzero hidden logical choice."""
+
+    def __init__(self, matrix):
+        self.detector_matrix = matrix.toarray()
+        self.batch_sizes = []
+        self.corrupt_zero_parity = False
+
+    def decode_batch(self, syndromes):
+        self.batch_sizes.append(len(syndromes))
+        estimates = np.zeros((len(syndromes), self.detector_matrix.shape[1]))
+        for column, detector_support in enumerate(self.detector_matrix.T):
+            detector_indices = np.flatnonzero(detector_support)
+            if len(detector_indices) == 0:
+                estimates[:, column] = 1
+            else:
+                detector_index = detector_indices[0]
+                estimates[:, column] = syndromes[:, detector_index]
+                if self.corrupt_zero_parity and detector_index == 0:
+                    zero_rows = ~np.any(syndromes, axis=1)
+                    estimates[zero_rows, column] = 1
+        return SimpleNamespace(result=estimates)
+
+
+def cleanup_with_external_decoder(preset):
+    """Exercise public construction while replacing only unavailable GPU packages."""
+    circuit = stim.Circuit("""
+        R 0 1 2
+        X_ERROR(0.1) 0 1 2
+        M 0 1 2
+        DETECTOR rec[-3]
+        DETECTOR rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    runtime = SimpleNamespace(getDeviceCount=lambda: 1, deviceSynchronize=lambda: None)
+    cupy = SimpleNamespace(cuda=SimpleNamespace(runtime=runtime))
+    plugin = SimpleNamespace(preset=lambda name: {})
+    quantum_error_correction = SimpleNamespace(
+        get_decoder=lambda name, matrix, **options: ExternalDecoder(matrix),
+    )
+    modules = {
+        "cupy": cupy,
+        "cudaq_qec": quantum_error_correction,
+        "cudaq_qec.plugins": SimpleNamespace(nv_qldpc=plugin),
+    }
+    with ExitStack() as patches:
+        patches.enter_context(patch.dict("sys.modules", modules))
+        patches.enter_context(patch.dict("os.environ", {"SLURM_JOB_ID": "test"}))
+        patches.enter_context(patch("importlib.metadata.version", return_value="test"))
+        return NvidiaCleanup(circuit, preset=preset, batch_size=64)
+
+
+class NvidiaCleanupPackingTests(unittest.TestCase):
+    def test_cached_zero_syndrome_retains_an_unreliable_backend_result(self):
+        plain = cleanup_with_external_decoder("bp10-minllr-jobs")
+        packed = cleanup_with_external_decoder("bp10-minllr-jobs-packed")
+        plain.decoder.corrupt_zero_parity = True
+        packed.decoder.corrupt_zero_parity = True
+        zero = np.zeros((65, 2), dtype=bool)
+        expected = plain.decode(zero)
+        actual = packed.decode(zero)
+        np.testing.assert_array_equal(actual.logical, expected.logical)
+        np.testing.assert_array_equal(actual.unreliable, expected.unreliable)
+        self.assertTrue(np.all(actual.unreliable))
+
+    def test_mixed_shots_match_plain_decoding_and_keep_nonzero_zero_syndrome_choice(self):
+        plain = cleanup_with_external_decoder("bp10-minllr-jobs")
+        packed = cleanup_with_external_decoder("bp10-minllr-jobs-packed")
+        detectors = np.zeros((193, 2), dtype=bool)
+        detectors[1::3, 0] = True
+        detectors[2::3, 1] = True
+        original = detectors.copy()
+
+        expected = plain.decode(detectors)
+        actual = packed.decode(detectors)
+
+        np.testing.assert_array_equal(actual.logical, expected.logical)
+        np.testing.assert_array_equal(actual.unreliable, expected.unreliable)
+        np.testing.assert_array_equal(detectors, original)
+        self.assertTrue(np.all(actual.logical), "Zero syndrome uses the decoder's choice")
+        self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
+        packed.decode(np.zeros((65, 2), dtype=bool))
+        self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
+
+    def test_empty_and_invalid_batches_do_not_reach_the_gpu(self):
+        cleanup = cleanup_with_external_decoder("bp10-minllr-jobs-packed")
+        empty = cleanup.decode(np.zeros((0, 2), dtype=bool))
+        self.assertEqual(empty.logical.shape, (0, 1))
+        self.assertEqual(empty.unreliable.shape, (0,))
+        for invalid in (np.zeros((2, 3)), np.array([[0, 2]]), np.array([0, 1])):
+            with self.assertRaises(ValueError):
+                cleanup.decode(invalid)
+        self.assertEqual(cleanup.decoder.batch_sizes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

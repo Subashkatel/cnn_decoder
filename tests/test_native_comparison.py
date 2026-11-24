@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from training_data.planar_488.jobs.compare_native import record_native_choices
+from training_data.planar_488.jobs.prepare_native_comparison import checkpoints_and_policies
 from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
 from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIES, NATIVE_MEMORY_CASES
 from training_data.planar_488.native_comparison import read_frozen_selection, selected_policies
@@ -32,6 +33,27 @@ def selected_record():
 
 
 class NativeComparisonTests(unittest.TestCase):
+    def test_requested_validation_policy_keeps_bypass_and_final_policies_are_frozen(self):
+        training = {"checkpoints": [{"name": "snapshot", "step": 128}]}
+        entries, policies = checkpoints_and_policies(
+            training, "validation", None, None, ["complete_only_050"],
+        )
+        self.assertEqual(entries, training["checkpoints"])
+        self.assertEqual(set(policies["snapshot"]), {"abstain", "complete_only_050"})
+        with self.assertRaisesRegex(ValueError, "frozen validation"):
+            checkpoints_and_policies(training, "test", selected_record(), None, ["both_050"])
+
+    def test_frozen_complete_policy_cannot_silently_drop_its_acceptance_rule(self):
+        selected = selected_record()
+        selected["selection"]["policy"] = "complete_only_050"
+        policy = NATIVE_CORRECTION_POLICIES["complete_only_050"]
+        selected["selection"]["thresholds"] = dict(policy)
+        restored = selected_policies(selected)
+        self.assertEqual(restored["snapshot"]["complete_only_050"], policy)
+        del selected["selection"]["thresholds"]["acceptance"]
+        with self.assertRaisesRegex(ValueError, "thresholds changed"):
+            selected_policies(selected)
+
     def test_experimental_labels_require_matching_recorded_protocol(self):
         factor = {
             "training_schema": PAULI_FACTOR_SCHEMA,
@@ -59,15 +81,22 @@ class NativeComparisonTests(unittest.TestCase):
 
     def test_final_cleanup_rejects_retuned_thresholds_and_changed_snapshot(self):
         selected = selected_record()
+        execution = {"physical_chunk_size": 128, "inference_batch_size": 128}
+        selected["execution"] = execution
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "selection.json"
             path.write_text(json.dumps(selected))
             prepared = {
                 "training_schema": WHOLE_FAULT_SCHEMA,
+                "execution": dict(execution),
                 "training_report_sha256": "training-hash", "selection_report_sha256": file_hash(path),
                 "checkpoints": [{"name": "snapshot", "checkpoint_sha256": "weights-hash"}],
             }
             validate_final_selection(prepared, path)
+            prepared["execution"]["inference_batch_size"] = 512
+            with self.assertRaisesRegex(ValueError, "batch size changed"):
+                validate_final_selection(prepared, path)
+            prepared["execution"] = dict(execution)
             prepared["checkpoints"][0]["checkpoint_sha256"] = "other-weights"
             with self.assertRaisesRegex(ValueError, "different snapshot"):
                 validate_final_selection(prepared, path)

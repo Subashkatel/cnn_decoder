@@ -26,24 +26,38 @@ NATIVE_TRAINING_DIRECTORY="$1"
 NATIVE_COMPARISON_OUTPUT="${2:-$PWD/.runtime/native_comparisons/$SLURM_JOB_ID}"
 NATIVE_VALIDATION_SHOTS="${NATIVE_VALIDATION_SHOTS:-16384}"
 NATIVE_TEST_SHOTS="${NATIVE_TEST_SHOTS:-25000}"
+NATIVE_PHYSICAL_CHUNK_SIZE="${NATIVE_PHYSICAL_CHUNK_SIZE:-128}"
+NATIVE_INFERENCE_BATCH_SIZE="${NATIVE_INFERENCE_BATCH_SIZE:-128}"
+NATIVE_CLEANUP_PRESET="${NATIVE_CLEANUP_PRESET:-bp10-minllr-jobs}"
+NATIVE_POLICY_ARGUMENTS=()
+if [[ -n "${NATIVE_CORRECTION_POLICIES:-}" ]]; then
+    read -r -a NATIVE_POLICY_NAMES <<< "$NATIVE_CORRECTION_POLICIES"
+    NATIVE_POLICY_ARGUMENTS=(--policies "${NATIVE_POLICY_NAMES[@]}")
+fi
 
 srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     -m training_data.planar_488.jobs.prepare_native_comparison \
     --training-output "$NATIVE_TRAINING_DIRECTORY" \
     --output "$NATIVE_COMPARISON_OUTPUT/validation" \
-    --phase validation --shots-per-case "$NATIVE_VALIDATION_SHOTS"
+    --phase validation --shots-per-case "$NATIVE_VALIDATION_SHOTS" \
+    --chunk-size "$NATIVE_PHYSICAL_CHUNK_SIZE" \
+    --inference-batch-size "$NATIVE_INFERENCE_BATCH_SIZE" \
+    "${NATIVE_POLICY_ARGUMENTS[@]}"
 
 srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
     -m training_data.planar_488.jobs.compare_native \
     --prepared "$NATIVE_COMPARISON_OUTPUT/validation" \
-    --output "$NATIVE_COMPARISON_OUTPUT/selection" --phase select
+    --output "$NATIVE_COMPARISON_OUTPUT/selection" --phase select \
+    --presets "$NATIVE_CLEANUP_PRESET"
 
 srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     -m training_data.planar_488.jobs.prepare_native_comparison \
     --training-output "$NATIVE_TRAINING_DIRECTORY" \
     --output "$NATIVE_COMPARISON_OUTPUT/test" \
     --selection "$NATIVE_COMPARISON_OUTPUT/selection/comparison.json" \
-    --phase test --shots-per-case "$NATIVE_TEST_SHOTS"
+    --phase test --shots-per-case "$NATIVE_TEST_SHOTS" \
+    --chunk-size "$NATIVE_PHYSICAL_CHUNK_SIZE" \
+    --inference-batch-size "$NATIVE_INFERENCE_BATCH_SIZE"
 
 srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
     -m training_data.planar_488.jobs.compare_native \

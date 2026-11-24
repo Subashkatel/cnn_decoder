@@ -6,8 +6,46 @@ import numpy as np
 import torch
 
 from training_data.planar_488.gpu_native_sampling import GpuNativeSampler
-from training_data.planar_488.native_inference import apply_native_policy
+from training_data.planar_488.native_inference import apply_native_correction
+from training_data.planar_488.native_inference import apply_native_policy, gate_native_correction
 from training_data.planar_488.native_sampling import build_native_training_case
+
+
+class CompleteCorrectionAcceptanceTests(unittest.TestCase):
+    def test_unknown_acceptance_is_rejected_before_gpu_execution(self):
+        with self.assertRaisesRegex(ValueError, "acceptance rule"):
+            apply_native_correction(None, None, None, {"acceptance": "guess"})
+
+    def test_rejection_restores_both_frames_and_flags_prevent_acceptance(self):
+        original = torch.tensor([[1, 0, 1], [1, 1, 0], [0, 0, 0]], dtype=torch.bool)
+        residual = torch.tensor([[0, 0, 0], [0, 0, 1], [0, 0, 0]], dtype=torch.bool)
+        logical_change = torch.tensor([[1, 0], [1, 1], [0, 1]], dtype=torch.bool)
+        originals = [values.clone() for values in (original, residual, logical_change)]
+
+        accepted_residual, accepted_change = gate_native_correction(
+            original, residual, logical_change,
+        )
+
+        torch.testing.assert_close(accepted_residual, torch.tensor(
+            [[0, 0, 0], [1, 1, 0], [0, 0, 0]], dtype=torch.bool,
+        ))
+        torch.testing.assert_close(accepted_change, torch.tensor(
+            [[1, 0], [0, 0], [0, 1]], dtype=torch.bool,
+        ))
+        for values, expected in zip((original, residual, logical_change), originals):
+            torch.testing.assert_close(values, expected)
+
+    def test_zero_residual_preserves_a_hidden_logical_failure(self):
+        original = torch.tensor([[1, 1], [1, 0]], dtype=torch.bool)
+        residual = torch.tensor([[0, 0], [0, 1]], dtype=torch.bool)
+        logical_change = torch.tensor([[1], [1]], dtype=torch.bool)
+        _, accepted_change = gate_native_correction(original, residual, logical_change)
+
+        truth = torch.zeros((2, 1), dtype=torch.bool)
+        remaining = truth ^ accepted_change
+        torch.testing.assert_close(remaining, torch.tensor([[1], [0]], dtype=torch.bool))
+        flipped_remaining = ~truth ^ accepted_change
+        torch.testing.assert_close(flipped_remaining, ~remaining)
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "Requires an allocated CUDA GPU")
@@ -29,6 +67,24 @@ class NativeInferenceTests(unittest.TestCase):
         np.testing.assert_array_equal(residual, expected.detectors)
         np.testing.assert_array_equal(remaining, expected.logical)
         self.assertTrue(np.any(logical != remaining), "The fixture must exercise a logical correction")
+        complete_policy = {
+            "spatial": .5, "temporal": .5,
+            "acceptance": "all_native_residual_detectors_zero",
+        }
+        gated, gated_remaining, _ = apply_native_policy(
+            sampler, batch.detectors, logical, probabilities, complete_policy,
+        )
+        accepted = ~np.any(residual, axis=1)
+        original = batch.detectors.cpu().numpy()
+        expected_detectors = np.where(accepted[:, None], residual, original)
+        expected_remaining = np.where(accepted[:, None], remaining, logical)
+        np.testing.assert_array_equal(gated, expected_detectors)
+        np.testing.assert_array_equal(gated_remaining, expected_remaining)
+        changed_truth_detectors, changed_truth_logical, _ = apply_native_policy(
+            sampler, batch.detectors, ~logical, probabilities, complete_policy,
+        )
+        np.testing.assert_array_equal(changed_truth_detectors, gated)
+        np.testing.assert_array_equal(changed_truth_logical, ~gated_remaining)
         untouched, untouched_logical, _ = apply_native_policy(
             sampler, batch.detectors, logical, probabilities,
             {"spatial": 1., "temporal": 1.},

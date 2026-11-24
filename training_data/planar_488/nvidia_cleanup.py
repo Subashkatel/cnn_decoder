@@ -9,7 +9,7 @@ from training_data.planar_488.bp_cleanup import fault_matrices
 from training_data.planar_488.cleanup_decoder import CleanupPredictions, CleanupShot
 
 
-PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs")
+PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs", "bp10-minllr-jobs-packed")
 
 
 class NvidiaCleanup:
@@ -20,6 +20,8 @@ class NvidiaCleanup:
             raise RuntimeError("NVIDIA cleanup must run inside a Slurm GPU allocation")
         if preset not in PRESETS:
             raise ValueError(f"Unknown NVIDIA decoder preset: {preset}")
+        if batch_size < 1:
+            raise ValueError("GPU cleanup batch size must be positive")
         import cupy
         import cudaq_qec as qec
         from cudaq_qec.plugins import nv_qldpc
@@ -29,8 +31,12 @@ class NvidiaCleanup:
         self.cuda = cupy.cuda.runtime
         self.dem = circuit.detector_error_model(approximate_disjoint_errors=True)
         self.matrices = fault_matrices(self.dem)
-        self.settings = nv_qldpc.preset(preset)
+        self.pack_zero_syndromes = preset == "bp10-minllr-jobs-packed"
+        backend_preset = "bp10-minllr-jobs" if self.pack_zero_syndromes else preset
+        self.settings = nv_qldpc.preset(backend_preset)
         self.preset = preset
+        self.batch_size = batch_size
+        self.zero_prediction = None
         self.version = importlib.metadata.version("cudaq-qec-cu12")
         detector_matrix = self.matrices.detectors.tocsr()
         self.decoder = qec.get_decoder(
@@ -42,12 +48,60 @@ class NvidiaCleanup:
         self.cuda.deviceSynchronize()
 
     def decode(self, detectors: np.ndarray) -> CleanupPredictions:
-        """Include result transfers and full syndrome verification in this API."""
-        syndromes = np.asarray(detectors, dtype=np.float64, order="C")
+        """Decode a whole cohort, optionally packing nonzero rows across GPU batches.
+
+        Zero syndromes reuse the backend's actual prediction, including its
+        reliability flag. A zero syndrome does not establish logical success.
+        """
+        syndromes = np.asarray(detectors, order="C")
         if syndromes.ndim != 2 or syndromes.shape[1] != self.dem.num_detectors:
             raise ValueError("Detector batch width differs from the native DEM")
         if not np.all((syndromes == 0) | (syndromes == 1)):
             raise ValueError("Detector entries must be binary")
+        if not self.pack_zero_syndromes or len(syndromes) == 0:
+            return self._decode_in_chunks(syndromes)
+        zero_prediction = self._zero_syndrome_prediction()
+        logical_shape = (len(syndromes), self.dem.num_observables)
+        logical = np.broadcast_to(zero_prediction.logical, logical_shape).copy()
+        unreliable = np.full(len(syndromes), zero_prediction.unreliable, dtype=bool)
+        active_indices = np.flatnonzero(np.any(syndromes, axis=1))
+        if len(active_indices):
+            active_predictions = self._decode_in_chunks(syndromes[active_indices])
+            logical[active_indices] = active_predictions.logical
+            unreliable[active_indices] = active_predictions.unreliable
+        return CleanupPredictions(logical=logical, unreliable=unreliable)
+
+    def _zero_syndrome_prediction(self) -> CleanupShot:
+        """Cache a verified backend choice instead of assuming the identity action."""
+        if self.zero_prediction is None:
+            shape = (self.batch_size, self.dem.num_detectors)
+            zero_syndromes = np.zeros(shape, dtype=bool)
+            decoded = self._decode_batch(zero_syndromes)
+            same_logical = np.all(decoded.logical == decoded.logical[0])
+            same_reliability = np.all(decoded.unreliable == decoded.unreliable[0])
+            if not same_logical or not same_reliability:
+                raise RuntimeError("Zero-syndrome predictions differ within one GPU batch")
+            self.zero_prediction = CleanupShot(
+                logical=decoded.logical[0].copy(),
+                unreliable=bool(decoded.unreliable[0]),
+            )
+        return self.zero_prediction
+
+    def _decode_in_chunks(self, detectors) -> CleanupPredictions:
+        """One owner bounds GPU batches for both plain and packed execution."""
+        shape = (len(detectors), self.dem.num_observables)
+        logical = np.empty(shape, dtype=bool)
+        unreliable = np.empty(len(detectors), dtype=bool)
+        for first in range(0, len(detectors), self.batch_size):
+            last = first + self.batch_size
+            decoded = self._decode_batch(detectors[first:last])
+            logical[first:last] = decoded.logical
+            unreliable[first:last] = decoded.unreliable
+        return CleanupPredictions(logical=logical, unreliable=unreliable)
+
+    def _decode_batch(self, detectors) -> CleanupPredictions:
+        """Include transfers, fault reconstruction and full detector parity checks."""
+        syndromes = np.asarray(detectors, dtype=np.float64, order="C")
         decoded = self.decoder.decode_batch(syndromes)
         estimates = np.asarray(decoded.result)
         self.cuda.deviceSynchronize()

@@ -4,7 +4,7 @@ Training-data generation and a neural pre-decoder for native 4.8.8 color-code
 memories. The pipeline is detector inputs, local neural corrections, residual
 detectors, then classical cleanup. Tesseract, CPU BP+LSD, and optional NVIDIA GPU
 cleanup are available. This is a research adaptation of NVIDIA's
-pre-decoder; a decoding improvement has not been established.
+pre-decoder; a logical-error improvement has not been established.
 
 ## Setup
 

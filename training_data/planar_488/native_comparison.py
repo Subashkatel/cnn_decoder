@@ -13,6 +13,11 @@ NATIVE_MEMORY_CASES = (("X", 0), ("X", 1), ("Z", 0), ("Z", 1))
 NATIVE_CORRECTION_POLICIES = {
     "abstain": {"spatial": 1., "temporal": 1.},
     "both_050": {"spatial": .5, "temporal": .5},
+    "complete_only_050": {
+        "spatial": .5,
+        "temporal": .5,
+        "acceptance": "all_native_residual_detectors_zero",
+    },
     "both_090": {"spatial": .9, "temporal": .9},
     "both_095": {"spatial": .95, "temporal": .95},
     "both_099": {"spatial": .99, "temporal": .99},
@@ -94,6 +99,8 @@ def validate_final_selection(prepared, selection_path):
     if file_hash(selection_path) != prepared.get("selection_report_sha256"):
         raise ValueError("Validation choices changed after final sample generation")
     selection = read_frozen_selection(selection_path, prepared["training_report_sha256"])
+    if selection.get("execution") != prepared.get("execution"):
+        raise ValueError("Inference or sampling batch size changed after validation")
     if prepared.get("training_schema") != selection["training_schema"]:
         raise ValueError("Final samples and validation use different target protocols")
     per_checkpoint = selected_policies(selection)
