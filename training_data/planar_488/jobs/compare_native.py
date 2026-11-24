@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from training_data.planar_488.comparison import read_prepared_case
+from training_data.planar_488.comparison import read_prepared_case, select_candidate
 from training_data.planar_488.jobs.compare_gpu_cleanup import evaluate_choice
 from training_data.planar_488.jobs.compare_gpu_cleanup import select_on_validation, validate_prepared
 from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
@@ -22,7 +22,7 @@ def candidate_order(candidate):
 
 
 def record_native_choices(report, prepared):
-    """Permit bypass and identify policies that actually change the physical residual."""
+    """Recommend a measured time gain with no observed paired validation regression."""
     checkpoints = {entry["name"]: entry for entry in prepared["checkpoints"]}
     for candidate in report["candidates"]:
         checkpoint = checkpoints[candidate["checkpoint"]]
@@ -36,9 +36,18 @@ def record_native_choices(report, prepared):
     active = [candidate for candidate in report["candidates"]
               if candidate["policy"] != "abstain" and candidate["modified_shots"] > 0]
     bypass = [candidate for candidate in report["candidates"] if candidate["policy"] == "abstain"]
-    report["selection"] = min(bypass + active, key=candidate_order)
+    baselines = {}
+    for candidate in bypass:
+        key = candidate["checkpoint"], candidate["preset"]
+        baselines[key] = candidate["summary"]["pipeline_seconds"]
+    eligible = list(bypass)
+    for candidate in active:
+        key = candidate["checkpoint"], candidate["preset"]
+        if candidate["summary"]["pipeline_seconds"] < baselines[key]:
+            eligible.append(candidate)
+    report["selection"] = select_candidate(eligible)
     report["neural_selection"] = min(active, key=candidate_order) if active else None
-    report["selection_rule"] = "Minimize validation block failures, then measured full pipeline time. Bypass is eligible. Neural candidates must change at least one validation shot. Paired regressions are reported; a fresh final cohort is mandatory before an improvement claim."
+    report["selection_rule"] = "Recommend a neural policy only if it changes validation shots, introduces zero observed paired worsenings, and is faster than cleanup alone with the same preset. Rank eligible choices by failures then full pipeline time. Always retain bypass and the best active neural diagnostic. These validation conditions do not prove zero risk; a fresh final cohort is mandatory before an improvement claim."
 
 
 def verify_shared_cohort(directory, prepared, phase):

@@ -33,6 +33,39 @@ def selected_record():
 
 
 class NativeComparisonTests(unittest.TestCase):
+    def test_deployment_requires_both_zero_paired_worsenings_and_a_time_gain(self):
+        candidates = []
+        settings = (
+            ("abstain", 10, 10., 0, 0),
+            ("both_050", 8, 1., 3, 1),
+            ("both_090", 7, 12., 3, 0),
+            ("complete_only_050", 10, 8., 0, 0),
+        )
+        for policy, failures, seconds, improved, worsened in settings:
+            candidates.append({
+                "checkpoint": "snapshot", "policy": policy,
+                "preset": "bp10-minllr-jobs-packed",
+                "summary": {"failures": failures, "pipeline_seconds": seconds},
+                "paired_changes": {"improved": improved, "worsened": worsened},
+            })
+        modified = {policy: 12 for policy, *_ in settings}
+        modified["abstain"] = 0
+        prepared = {
+            "policies": NATIVE_CORRECTION_POLICIES,
+            "checkpoints": [{
+                "name": "snapshot", "checkpoint_sha256": "weights-hash",
+                "validation": [{"policy_modified_shots": modified}],
+            }],
+        }
+        for include_faster_safe in (False, True):
+            with self.subTest(include_faster_safe=include_faster_safe):
+                entries = candidates if include_faster_safe else candidates[:-1]
+                report = {"candidates": copy.deepcopy(entries), "selection": entries[0]}
+                record_native_choices(report, prepared)
+                expected = "complete_only_050" if include_faster_safe else "abstain"
+                self.assertEqual(report["selection"]["policy"], expected)
+                self.assertEqual(report["neural_selection"]["policy"], "both_090")
+
     def test_requested_validation_policy_keeps_bypass_and_final_policies_are_frozen(self):
         training = {"checkpoints": [{"name": "snapshot", "step": 128}]}
         entries, policies = checkpoints_and_policies(
@@ -132,6 +165,8 @@ class NativeComparisonTests(unittest.TestCase):
         candidates = []
         for policy, failures, seconds in (("abstain", 1, 1.), ("both_099", 1, .5), ("both_050", 2, 2.)):
             candidates.append({"checkpoint": "snapshot", "policy": policy,
+                               "preset": "bp10-minllr-jobs",
+                               "paired_changes": {"improved": 0, "worsened": failures - 1},
                                "summary": {"failures": failures, "pipeline_seconds": seconds}})
         report = {"candidates": candidates, "selection": copy.deepcopy(candidates[0])}
         record_native_choices(report, prepared)

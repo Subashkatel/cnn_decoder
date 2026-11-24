@@ -364,6 +364,10 @@ Outputs are saved under `.runtime/native_comparisons/COMPARE_JOB_ID/`:
 time. Bypass is eligible. A separate active-neural diagnostic is included when
 at least one validation shot is actually changed. A policy that makes no
 corrections cannot qualify through timing variation alone.
+The recommendation requires zero observed paired worsenings and less total
+time than cleanup alone with the same preset. The active diagnostic can fail
+these conditions; it is reported for analysis, not recommended deployment.
+Zero observed worsenings on finite validation data do not establish zero risk.
 
 For training and dependent comparison together, use
 `python scripts/submit_native_loop.py`. The launcher records both job IDs and
