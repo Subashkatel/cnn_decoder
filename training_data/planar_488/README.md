@@ -165,6 +165,10 @@ source. A fixed `Y_ERROR` cannot be split this way. Labels combine by parity,
 without changing the physical sampler or correction layout. This protocol has
 its own schema, `planar_488_pauli_factor_targets_v1`; its learned decoding benefit
 must be established separately from physical consistency checks.
+Different source histories can produce identical detector and logical effects
+while receiving different factor labels. Teacher-label agreement therefore
+does not determine decoding quality; compare actual cleanup outcomes as well.
+
 [`native_sampling.py`](native_sampling.py) composes the source-only CPU
 reference; [`gpu_native_sampling.py`](gpu_native_sampling.py) keeps physical
 sampling, target construction, tensor encoding, and correction effects on CUDA.
