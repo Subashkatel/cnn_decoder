@@ -144,6 +144,16 @@ two-qubit channel's categorical correlation. CPU and GPU random generators have
 different streams; shared uniform draws provide the exact comparison between
 their channel mappings. This physical sampler does not supply training targets.
 
+[`native_corrections.py`](native_corrections.py) defines the experimental
+`native_measurement_anchors_v1` action basis. Its heads are spatial Z/X
+corrections and native X-plus-flag/Z record flips. `NativeCorrectionLayout`
+provides nine-input placement, the inference mask, and each valid head's full
+detector and logical effect. Record flips can change flags and logical signs.
+The last two heads have different semantics from v4 temporal targets, so model
+checkpoints must identify the action basis explicitly. This module defines
+correction actions; choosing which physical faults to supervise is a separate
+target-generation step.
+
 ## Train and evaluate in separate jobs
 
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,

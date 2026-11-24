@@ -29,8 +29,16 @@ def correction_effect(batch, probabilities: np.ndarray, threshold: Threshold) ->
     spatial_syndromes = face_syndromes(spatial, code.checks)
     temporal_syndromes = frame_differences(temporal)
     face_effects = spatial_syndromes ^ temporal_syndromes
-    detector_effects = np.zeros_like(batch.trajectory.detector_events)
-    for detector_index, descriptor in enumerate(batch.descriptors):
+    detector_effects = face_effects_to_detectors(batch.descriptors, face_effects)
+    logical_effects = spatial_logical_effect(code, batch.basis, spatial)
+    return CorrectionEffect(detectors=detector_effects, logical=logical_effects)
+
+
+def face_effects_to_detectors(descriptors, face_effects: np.ndarray) -> np.ndarray:
+    """Project face parities into the native detector order, leaving flags zero."""
+    detector_shape = (len(face_effects), len(descriptors))
+    detector_effects = np.zeros(detector_shape, dtype=bool)
+    for detector_index, descriptor in enumerate(descriptors):
         if descriptor["kind"] != "face":
             continue
         check_basis = descriptor["basis"]
@@ -38,16 +46,19 @@ def correction_effect(batch, probabilities: np.ndarray, threshold: Threshold) ->
         boundary = descriptor["round"]
         face_index = descriptor["face"]
         detector_effects[:, detector_index] = face_effects[:, boundary, face_axis, face_index]
+    return detector_effects
 
+
+def spatial_logical_effect(code, basis: str, spatial: np.ndarray) -> np.ndarray:
+    """XOR local spatial corrections, then project onto the measured logical."""
     final_frame = np.logical_xor.reduce(spatial, axis=1)
-    measured_component = flipping_component(batch.basis)
+    measured_component = flipping_component(basis)
     measured_errors = final_frame[:, measured_component]
     integer_errors = measured_errors.astype(np.uint8)
     overlap_counts = integer_errors @ code.logical_support
     logical_parities = overlap_counts % 2
     logical_columns = logical_parities[:, None]
-    logical_effects = logical_columns.astype(bool)
-    return CorrectionEffect(detectors=detector_effects, logical=logical_effects)
+    return logical_columns.astype(bool)
 
 
 def count_true(values: np.ndarray) -> int:
