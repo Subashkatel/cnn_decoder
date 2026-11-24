@@ -10,35 +10,40 @@ their `trajectory` protocol; a checkpoint cannot cross label versions.
 Older v2 checkpoints and tensors are incompatible and are rejected when loading.
 This is an adaptation, not a reproduction of NVIDIA's complete training recipe.
 
-## Read the code in this order
+## Read the native path in this order
 
-1. [`generator.py`](generator.py): `TrainingCase` caches deterministic setup;
-   `sample` generates fresh shots. `encode_trajectory` checks measurement-record
-   consistency and builds verified targets for fresh or replayed trajectories.
-2. [`code.py`](code.py): native qubit order, CSS algebra, and record-map identities.
-3. [`trajectory.py`](trajectory.py): correlated noise, boundary frames, and
-   removal of Hadamard coordinates and record-dependent Pauli byproducts.
-4. [`targets.py`](targets.py): spatial reduction, temporal correction labels,
-   and which targets are defined.
-5. [`tensors.py`](tensors.py), [`channels.py`](channels.py): compact anchors,
-   encoding and decoding of heads, named channels, and the X/Z axis order.
-6. [`model.py`](model.py), [`learning.py`](learning.py): model, masked
-   loss, optimizer step, and full checkpoint continuation.
-7. [`jobs/train.py`](jobs/train.py): GPU training and validation-only model selection.
-8. [`evaluation.py`](evaluation.py), [`cleanup_decoder.py`](cleanup_decoder.py),
-   [`jobs/evaluate.py`](jobs/evaluate.py): correction parities and resumable
-   CPU cleanup evaluation.
+1. [`native_sampling.py`](native_sampling.py) combines the physical circuit,
+   native action map, and chosen target protocol. `GpuNativeSampler` in
+   [`gpu_native_sampling.py`](gpu_native_sampling.py) runs the same stages on CUDA.
+2. [`code.py`](code.py) and [`generator.py`](generator.py) define native qubit
+   order, CSS algebra, the circuit, and its noiseless measurement reference.
+3. [`noise_response.py`](noise_response.py) compiles physical source effects;
+   [`native_propagation.py`](native_propagation.py) observes the boundary frames
+   used by the complete-source experimental targets.
+4. [`native_corrections.py`](native_corrections.py) defines the nine inputs,
+   four output channels, inference mask, and full detector/logical corrections.
+5. [`whole_fault_targets.py`](whole_fault_targets.py) owns the default labels.
+   The [experimental complete-source guide](#experimental-complete-source-round-targets)
+   explains the alternative round-target compiler and its separate schema.
+6. [`model.py`](model.py), [`learning.py`](learning.py), and
+   [`jobs/train_native.py`](jobs/train_native.py) own the CNN, masked loss,
+   GPU optimizer steps, and resumable training.
+7. [`native_inference.py`](native_inference.py) produces residual detectors;
+   [`jobs/prepare_native_comparison.py`](jobs/prepare_native_comparison.py) and
+   [`jobs/compare_native.py`](jobs/compare_native.py) select on validation and
+   evaluate a frozen choice on fresh trials with GPU cleanup.
 
 `jobs/` holds worker entry points and their shared configuration and runtime helpers.
-`jobs/configuration.py` owns the run settings and the training report that both
-jobs read. `jobs/runtime.py` owns allocation checks, provenance, and
+`jobs/native_configuration.py` owns native run settings and seed streams.
+`jobs/configuration.py` serves the older round-local workers.
+`jobs/runtime.py` owns allocation checks, provenance, and
 signal/time handling. `jobs/check_gpu.py` is the short CUDA check.
 `dependencies.py` loads the bundled Noah circuit builder and NVIDIA model from
 `third_party/`, and the compatible project-local Tesseract package. BP+LSD uses
 `bp_cleanup.py`; both backends retain every native flag detector.
 `training_data/reports.py` owns atomic JSON publication and content hashes.
 
-## Frames, labels, and the opening reference
+## Older round-local frames, labels, and the opening reference
 
 `Trajectory.frames` uses `(shot, boundary, X/Z, data_qubit)` axes. Boundaries
 are captured after each ancilla-reset moment, including its data wait noise.
@@ -105,7 +110,7 @@ to a distinct supporting data site near its center. Flags use distinct nearby
 data anchors within each phase. Different channel types may share a site.
 At distance 7, 31 data sites occupy a 7x7 grid.
 
-The six inputs are X/Z events, X/Z geometric presence, flag events, and flag
+The older embedding has six inputs: X/Z events, X/Z geometric presence, flag events, and flag
 presence. Face presence is weighted by face weight divided by 8, adapting the
 paper's normalized-weight convention to this family. Flag presence is binary.
 The four outputs are Z/X spatial differences and X/Z temporal corrections.
@@ -118,7 +123,7 @@ that every target can be inferred accurately from a local observation window.
 
 ## Generate and inspect
 
-From the project root:
+The older six-input export is available from the project root:
 
 ```bash
 python -m training_data noah-training \
