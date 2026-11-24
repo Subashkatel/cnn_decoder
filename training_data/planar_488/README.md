@@ -529,10 +529,14 @@ published search from `data/decoder_configs.json`: beam 20 with climbing, 21
 orderings from each of the BFS, coordinate, and index sources, seed 518278944,
 and a 1,000,000 queue limit. Runtime depends strongly on the syndrome and CPU;
 fewer detection events do not guarantee a faster residual search. The
-installed wheel is newer than Noah's pinned revision, so generated orderings
-need not be bit-identical to his runs. Residual probabilities are not learned
-or reweighted. A small pilot cannot establish decoding improvement or
-threshold behavior.
+installed compatible wheel,
+[`0.1.1.dev20260822020007`](https://pypi.org/project/tesseract-decoder/0.1.1.dev20260822020007/),
+predates Noah's pinned source
+[`024db1d3b5b0`](https://github.com/quantumlib/tesseract-decoder/commit/024db1d3b5b038f565c476dd1b51885271f7b0bf).
+That revision changed detector-order generation, so matching these search
+settings does not reproduce the paper's decoder runs. Residual probabilities
+are not learned or reweighted. A small pilot cannot establish decoding
+improvement or threshold behavior.
 
 NVIDIA's paper uses Chromobius. This adaptation supports Tesseract and BP+LSD
 for the native flagged detector model. Select BP+LSD with `--cleanup bp_lsd`
