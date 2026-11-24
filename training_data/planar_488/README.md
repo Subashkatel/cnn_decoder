@@ -10,6 +10,18 @@ their `trajectory` protocol; a checkpoint cannot cross label versions.
 Older v2 checkpoints and tensors are incompatible and are rejected when loading.
 This is an adaptation, not a reproduction of NVIDIA's complete training recipe.
 
+`--probability` and `--training-probability` use Noah's SI1000 parameter `p`,
+the depolarizing probability after a CZ gate. Reset flips occur with probability
+`2p`, premeasurement flips with `5p`, and single-qubit Clifford and ordinary idle
+depolarization with `p/10`. Reset and readout moments add independent `2p`
+depolarization to every qubit not being reset or measured, including qubits with
+concurrent gates. At `p=0.001`, reset flips are therefore `0.002` and measurement
+flips are `0.005`. The implementation is Noah's
+[`decorate_si1000`](../../third_party/noah/src/vendor/_triangle488/native.py),
+matching [Appendix A of his paper](https://arxiv.org/pdf/2609.21376v3#page=14).
+[NVIDIA's Section IV](https://arxiv.org/pdf/2607.10058v1#page=9) uses a different
+circuit-noise model, so equal `p` values do not imply equal training conditions.
+
 ## Read the native path in this order
 
 1. [`native_sampling.py`](native_sampling.py) combines the physical circuit,
