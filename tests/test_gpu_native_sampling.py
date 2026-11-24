@@ -1,6 +1,8 @@
 """Source-only CUDA native batches, correction effects, and optimizer integration."""
 
 import copy
+from pathlib import Path
+import tempfile
 import unittest
 
 import numpy as np
@@ -11,6 +13,7 @@ from training_data.planar_488.jobs.runtime import compare_backends
 from training_data.planar_488.learning import train_one_step
 from training_data.planar_488.model import build_predecoder
 from training_data.planar_488.native_sampling import build_native_training_case
+from training_data.planar_488.native_setup_cache import load_native_setup, save_native_setup
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "Requires an allocated CUDA GPU")
@@ -107,6 +110,15 @@ class GpuNativeSamplingTests(unittest.TestCase):
         for sampler in self.samplers:
             with self.subTest(schema=sampler.case.schema):
                 self.assert_training_step_updates_weights(sampler)
+
+    def test_cached_setup_uses_the_same_GPU_labels_and_optimizer_step(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "setup.npz"
+            save_native_setup(self.round_sampler.case, path)
+            case = load_native_setup(path)
+            sampler = GpuNativeSampler(case)
+            self.assert_batch_matches_cpu(sampler)
+            self.assert_training_step_updates_weights(sampler)
 
     def assert_training_step_updates_weights(self, sampler):
         torch.manual_seed(27182845000600)

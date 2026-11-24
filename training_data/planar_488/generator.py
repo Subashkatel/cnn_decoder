@@ -62,6 +62,7 @@ class TrainingCase:
     basis: str
     start_phase: int
     rounds: int
+    probability: float
 
     def sample(self, shots: int, seed: int,
                target_protocol: str = DEFAULT_TARGET_PROTOCOL) -> TrainingBatch:
@@ -132,7 +133,7 @@ def build_training_case(distance, rounds, basis, start_phase, probability) -> Tr
     return TrainingCase(
         code=code, circuit=circuit, descriptors=descriptors, layout=layout,
         reference=reference, converter=converter, face_weights=face_weights,
-        basis=basis, start_phase=start_phase, rounds=rounds,
+        basis=basis, start_phase=start_phase, rounds=rounds, probability=float(probability),
     )
 
 

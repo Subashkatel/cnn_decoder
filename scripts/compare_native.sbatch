@@ -30,6 +30,10 @@ NATIVE_PHYSICAL_CHUNK_SIZE="${NATIVE_PHYSICAL_CHUNK_SIZE:-128}"
 NATIVE_INFERENCE_BATCH_SIZE="${NATIVE_INFERENCE_BATCH_SIZE:-128}"
 NATIVE_INFERENCE_PRECISION="${NATIVE_INFERENCE_PRECISION:-fp32}"
 NATIVE_CLEANUP_PRESET="${NATIVE_CLEANUP_PRESET:-bp10-minllr-jobs}"
+NATIVE_SETUP_ARGUMENTS=()
+if [[ -n "${NATIVE_SETUP_CACHE:-}" ]]; then
+    NATIVE_SETUP_ARGUMENTS=(--setup-cache "$NATIVE_SETUP_CACHE")
+fi
 NATIVE_POLICY_ARGUMENTS=()
 if [[ -n "${NATIVE_CORRECTION_POLICIES:-}" ]]; then
     read -r -a NATIVE_POLICY_NAMES <<< "$NATIVE_CORRECTION_POLICIES"
@@ -44,6 +48,7 @@ srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     --chunk-size "$NATIVE_PHYSICAL_CHUNK_SIZE" \
     --inference-batch-size "$NATIVE_INFERENCE_BATCH_SIZE" \
     --inference-precision "$NATIVE_INFERENCE_PRECISION" \
+    "${NATIVE_SETUP_ARGUMENTS[@]}" \
     "${NATIVE_POLICY_ARGUMENTS[@]}"
 
 srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
@@ -60,7 +65,8 @@ srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     --phase test --shots-per-case "$NATIVE_TEST_SHOTS" \
     --chunk-size "$NATIVE_PHYSICAL_CHUNK_SIZE" \
     --inference-batch-size "$NATIVE_INFERENCE_BATCH_SIZE" \
-    --inference-precision "$NATIVE_INFERENCE_PRECISION"
+    --inference-precision "$NATIVE_INFERENCE_PRECISION" \
+    "${NATIVE_SETUP_ARGUMENTS[@]}"
 
 srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
     -m training_data.planar_488.jobs.compare_native \

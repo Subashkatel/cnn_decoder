@@ -23,6 +23,7 @@ from training_data.planar_488.learning import save_checkpoint, train_one_step
 from training_data.planar_488.model import MODEL_PROFILES, build_predecoder
 from training_data.planar_488.model import initialize_output_bias, masked_binary_loss
 from training_data.planar_488.native_sampling import build_native_training_case
+from training_data.planar_488.native_setup_cache import NativeSetupCache
 from training_data.planar_488.native_protocol import NATIVE_TARGET_SCHEMAS
 from training_data.planar_488.optimization import build_optimizer, learning_rate_for_step
 from training_data.planar_488.optimization import set_learning_rate, update_averaged_model
@@ -50,11 +51,14 @@ class NativeLearningSession:
         return self.model
 
 
-def build_samplers(configuration, probability, device):
-    """Compile the bundled physical circuit once per basis and starting phase."""
+def build_samplers(configuration, probability, device, *, setup_cache=None):
+    """Build or load deterministic setup once per basis and starting phase."""
+    build_case = build_native_training_case
+    if setup_cache is not None:
+        build_case = setup_cache.build_case
     samplers = []
     for basis, phase in CASES:
-        case = build_native_training_case(
+        case = build_case(
             configuration.distance, configuration.rounds, basis, phase, probability,
             target_protocol=configuration.target_protocol,
         )
@@ -93,9 +97,14 @@ def training_priors(samplers, configuration):
     return positives / totals
 
 
-def prepare_session(configuration, output, device, report, resume):
-    samplers = build_samplers(configuration, configuration.training_probability, device)
-    validation_samplers = build_samplers(configuration, configuration.probability, device)
+def prepare_session(configuration, output, device, report, resume, *, setup_cache=None):
+    cache = None
+    if setup_cache is not None:
+        cache = NativeSetupCache(setup_cache)
+    samplers = build_samplers(configuration, configuration.training_probability, device, setup_cache=cache)
+    validation_samplers = build_samplers(configuration, configuration.probability, device, setup_cache=cache)
+    if cache is not None:
+        report["setup_cache"] = {"directory": str(cache.directory.resolve()), "cases": cache.records}
     report["physical_response_storage"] = {
         "training": [sampler.physical_sampler.response_storage_record() for sampler in samplers],
         "validation": [sampler.physical_sampler.response_storage_record()
@@ -227,7 +236,7 @@ def fit(session, budget, validation_interval, checkpoint_interval):
 
 
 def run(configuration, output, *, seconds, resume=None, validation_interval=500,
-        checkpoint_interval=4000):
+        checkpoint_interval=4000, setup_cache=None):
     """Run one bounded allocation; interrupted jobs leave an exact resumable state."""
     device = require_cuda_allocation()
     if not math.isfinite(seconds) or seconds <= 0 or validation_interval < 1 or checkpoint_interval < 1:
@@ -256,7 +265,7 @@ def run(configuration, output, *, seconds, resume=None, validation_interval=500,
     with recorded_attempt(report_path, report), budget.handle_signals():
         configure_precision(tf32=False)
         report["attempts"].append({"seconds_budget": seconds, "environment": environment_record(device)})
-        session = prepare_session(configuration, output, device, report, resume)
+        session = prepare_session(configuration, output, device, report, resume, setup_cache=setup_cache)
         configure_precision(tf32=configuration.tf32)
         report["status"] = "training"
         write_report(report_path, report)
@@ -268,6 +277,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--setup-cache", type=Path)
     parser.add_argument("--seconds", type=float, default=1500)
     parser.add_argument("--validation-interval", type=int, default=500)
     parser.add_argument("--checkpoint-interval", type=int, default=4000)
@@ -297,6 +307,7 @@ def main(argv=None):
         NativeTrainingConfiguration(**configuration), arguments.output,
         seconds=arguments.seconds, resume=arguments.resume,
         validation_interval=arguments.validation_interval, checkpoint_interval=arguments.checkpoint_interval,
+        setup_cache=arguments.setup_cache,
     )
     if not complete:
         raise SystemExit(STOPPED_EARLY_EXIT_CODE)

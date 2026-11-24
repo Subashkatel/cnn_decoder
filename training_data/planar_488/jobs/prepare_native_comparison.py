@@ -18,6 +18,7 @@ from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIE
 from training_data.planar_488.native_comparison import read_frozen_selection
 from training_data.planar_488.native_comparison import read_native_training_report, selected_policies
 from training_data.planar_488.native_inference import apply_native_policy, predict_native
+from training_data.planar_488.native_setup_cache import NativeSetupCache
 from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS, native_execution
 from training_data.reports import file_hash, recorded_attempt, write_report
 
@@ -206,7 +207,12 @@ def run(arguments):
     report_path = arguments.output / "prepared.json"
     with recorded_attempt(report_path, report):
         configure_precision(tf32=configuration.tf32)
-        samplers = build_samplers(configuration, configuration.probability, device)
+        cache = None
+        if arguments.setup_cache is not None:
+            cache = NativeSetupCache(arguments.setup_cache)
+        samplers = build_samplers(configuration, configuration.probability, device, setup_cache=cache)
+        if cache is not None:
+            report["setup_cache"] = {"directory": str(cache.directory.resolve()), "cases": cache.records}
         report["physical_response_storage"] = [
             sampler.physical_sampler.response_storage_record() for sampler in samplers
         ]
@@ -223,6 +229,7 @@ def run(arguments):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--training-output", type=Path, required=True)
+    parser.add_argument("--setup-cache", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--phase", choices=("validation", "test"), required=True)
     parser.add_argument("--selection", type=Path)

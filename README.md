@@ -118,6 +118,11 @@ Large physical response tables automatically use sparse GPU storage. Training
 reports record the chosen format and table memory. Source compilation and model
 memory remain part of the job budget.
 
+For propagated-round training, the optional
+[CPU setup cache](training_data/planar_488/README.md#prepare-native-setup)
+compiles and verifies deterministic tables before reserving a GPU. Training
+continues to sample fresh faults. Cache files stay under `.runtime/`.
+
 ## Select and test native GPU cleanup
 
 Install the separate GPU cleanup environment, then submit the complete native

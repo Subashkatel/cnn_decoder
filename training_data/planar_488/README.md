@@ -285,6 +285,44 @@ This is an experimental option. It does not change the default target protocol
 or establish lower logical error rates. Its checkpoints use a separate schema
 and cannot be loaded as whole-fault, Pauli-factor, or six-input checkpoints.
 
+## Prepare native setup
+
+The experimental propagated-round protocol can prepare its deterministic
+physical-response and correction tables on a CPU allocation. GPU training
+then loads these tables and continues drawing fresh categorical fault samples.
+
+```bash
+sbatch scripts/prepare_native_setup.sbatch .runtime/native_setup/d15 \
+  --distance 15 --rounds 15 --training-probability .003 --probability .001
+```
+
+Wait for preparation to finish before submitting training with matching settings:
+
+```bash
+sbatch scripts/train_native.sbatch \
+  --target-protocol propagated_round_prototype \
+  --distance 15 --rounds 15 --batch-size 64 --steps 16384 --seconds 2300 \
+  --training-probability .003 --probability .001 \
+  --setup-cache .runtime/native_setup/d15
+```
+
+Preparation uses one CPU and 8 GB, with a 45-minute limit. It verifies every
+saved array in bounded slices and compares actual sampled tensors after
+reloading. Repeating the preparation command reuses verified completed cases.
+The loader checks compilation source fingerprints, the rebuilt circuit and
+layout, array checksums, source ordering and valid output heads. Missing or
+stale cases raise an error; choose a new cache directory after compilation
+source changes. Model settings and GPU storage choices are separate from the
+compilation fingerprint.
+
+[`native_setup_cache.py`](native_setup_cache.py) owns the cache format and
+runtime lookup. Cache files use NumPy arrays and JSON metadata with pickle
+disabled. No sampled histories or model weights are stored. Native training
+reports record the cache file paths and hashes. Pass the same `--setup-cache`
+when resuming a training job. For the comparison script, set
+`NATIVE_SETUP_CACHE` to the absolute cache-directory path. The cache currently
+supports `propagated_round_prototype`; other target protocols use source setup.
+
 ## Train native whole-fault targets
 
 From the repository root, with the CUDA environment prepared, submit:
