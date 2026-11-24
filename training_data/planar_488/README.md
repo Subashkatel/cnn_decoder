@@ -158,6 +158,13 @@ target-generation step.
 source outcomes whose detector and logical effects match one native action.
 Unmatched faults remain in the input and cleanup residual. Its distinct schema
 is `planar_488_whole_fault_targets_v1`.
+The experimental [`pauli_factor_targets.py`](pauli_factor_targets.py) also labels
+matched parts of a source when no complete-source action matches. For example,
+correcting X from a depolarizing Y fault leaves a valid Z outcome at that same
+source. A fixed `Y_ERROR` cannot be split this way. Labels combine by parity,
+without changing the physical sampler or correction layout. This protocol has
+its own schema, `planar_488_pauli_factor_targets_v1`; its learned decoding benefit
+must be established separately from physical consistency checks.
 [`native_sampling.py`](native_sampling.py) composes the source-only CPU
 reference; [`gpu_native_sampling.py`](gpu_native_sampling.py) keeps physical
 sampling, target construction, tensor encoding, and correction effects on CUDA.
@@ -176,6 +183,9 @@ Inside a Slurm GPU allocation, create `GpuNativeSampler(case)` and call its
 `target_mask`, `source_codes`, `detectors`, `logical`, `schema`, and `embedding`.
 Applying all teacher labels reconstructs the remaining physical noise after
 eligible sources are removed. It does not require an empty detector stream.
+Pass `target_protocol="pauli_factor"` to the case builder to inspect the
+experimental labels. Their residual witness can retain an allowed partial
+outcome at an original source. The default remains `whole_fault`.
 
 ## Train native whole-fault targets
 
@@ -190,6 +200,13 @@ correction labels on its allocated GPU. Use `wide_context` for the wider
 six-layer model. Run settings and model snapshots are saved under
 `.runtime/native/JOB_ID/`. `report.json` records the physical configuration,
 independent seed streams, label format, input layout, and loss history.
+
+Use `--target-protocol pauli_factor` on the trainer or
+`scripts/submit_native_loop.py` to run the experimental labels through the same
+training, validation selection, and final cleanup workflow. Checkpoints and
+reports retain the selected protocol; resume discovers it and rejects changes
+to its semantics. Existing whole-fault checkpoints retain their original
+configuration identity and remain usable.
 
 To resume a stopped run, keep its original output directory:
 

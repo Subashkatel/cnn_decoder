@@ -1,4 +1,4 @@
-"""Keep native physical samples, whole-fault targets, and corrections on CUDA."""
+"""Keep full physical samples, versioned native targets, and corrections on CUDA."""
 
 from dataclasses import dataclass
 from typing import ClassVar
@@ -21,7 +21,7 @@ class GpuNativeTrainingBatch:
     source_codes: torch.Tensor
     detectors: torch.Tensor
     logical: torch.Tensor
-    schema: ClassVar[str] = WHOLE_FAULT_SCHEMA
+    schema: str = WHOLE_FAULT_SCHEMA
     embedding: ClassVar[str] = NATIVE_CORRECTION_EMBEDDING
 
 
@@ -35,7 +35,7 @@ class GpuNativeSampler:
         self.target_mask = torch.as_tensor(case.layout.target_mask, device=self.device)
         self.base_inputs = torch.as_tensor(case.layout.base_inputs, device=self.device)
         self.detector_positions = torch.as_tensor(case.layout.detector_positions, device=self.device)
-        self.outcome_heads = torch.as_tensor(case.targets.outcome_heads, device=self.device)
+        self.factor_heads = torch.as_tensor(case.targets.factor_heads, device=self.device)
         self.source_indices = torch.arange(len(case.response.locations), device=self.device)
         self.head_count = len(case.layout.head_positions)
         if self.head_count >= 2**24:
@@ -54,7 +54,8 @@ class GpuNativeSampler:
         return inputs
 
     def _target_values(self, source_codes):
-        outcomes = self.outcome_heads[self.source_indices, source_codes.long()]
+        factors = self.factor_heads[self.source_indices, source_codes.long()]
+        outcomes = factors.flatten(start_dim=1)
         matched = outcomes >= 0
         indices = outcomes + 1
         counts = torch.zeros(
@@ -80,6 +81,7 @@ class GpuNativeSampler:
             source_codes=physical.codes,
             detectors=physical.detectors,
             logical=physical.logical,
+            schema=self.case.schema,
         )
 
     def encode_codes(self, source_codes):

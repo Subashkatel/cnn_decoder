@@ -11,10 +11,8 @@ import hashlib
 import numpy as np
 
 from training_data.planar_488.native_corrections import NativeCorrectionChannel, NativeCorrectionLayout
+from training_data.planar_488.native_protocol import WHOLE_FAULT_SCHEMA
 from training_data.planar_488.noise_response import NoiseResponseTable
-
-
-WHOLE_FAULT_SCHEMA = "planar_488_whole_fault_targets_v1"
 
 
 def effect_keys(detectors, logical):
@@ -34,6 +32,8 @@ class WholeFaultTargets:
     because that could break the whole-source witness for partial predictions.
     """
 
+    schema = WHOLE_FAULT_SCHEMA
+
     def __init__(self, response: NoiseResponseTable, layout: NativeCorrectionLayout):
         circuit_text = str(layout.case.circuit.flattened())
         circuit_bytes = circuit_text.encode("utf-8")
@@ -45,6 +45,8 @@ class WholeFaultTargets:
         self.component_indices = self._component_indices_by_location()
         preferred = self._preferred_head_lookup()
         self.outcome_heads, self.ambiguous_detector_classes = self._compile_outcomes(preferred)
+        # One complete source occupies one slot in the common GPU target lookup.
+        self.factor_heads = self.outcome_heads[..., None]
 
     def _component_indices_by_location(self):
         indices = np.full((len(self.response.locations), 4), -1, dtype=np.int64)

@@ -11,7 +11,9 @@ from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
 from training_data.planar_488.native_comparison import NATIVE_CORRECTION_POLICIES, NATIVE_MEMORY_CASES
 from training_data.planar_488.native_comparison import read_frozen_selection, selected_policies
 from training_data.planar_488.native_comparison import validate_final_selection, validate_native_prepared
+from training_data.planar_488.native_comparison import validate_native_format
 from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDDING
+from training_data.planar_488.native_protocol import PAULI_FACTOR_SCHEMA
 from training_data.planar_488.whole_fault_targets import WHOLE_FAULT_SCHEMA
 from training_data.reports import file_hash
 
@@ -30,6 +32,18 @@ def selected_record():
 
 
 class NativeComparisonTests(unittest.TestCase):
+    def test_experimental_labels_require_matching_recorded_protocol(self):
+        factor = {
+            "training_schema": PAULI_FACTOR_SCHEMA,
+            "embedding": NATIVE_CORRECTION_EMBEDDING,
+            "configuration": {"target_protocol": "pauli_factor"},
+        }
+        validate_native_format(factor)
+        with self.assertRaisesRegex(ValueError, "protocol disagree"):
+            validate_native_format(dict(factor, configuration={}))
+        with self.assertRaisesRegex(ValueError, "protocol disagree"):
+            validate_native_format(dict(factor, training_schema=WHOLE_FAULT_SCHEMA))
+
     def test_final_trials_require_a_completed_selection_from_the_same_training(self):
         valid = selected_record()
         invalid = ({"phase": "test"}, {"status": "validating"},
@@ -49,6 +63,7 @@ class NativeComparisonTests(unittest.TestCase):
             path = Path(directory) / "selection.json"
             path.write_text(json.dumps(selected))
             prepared = {
+                "training_schema": WHOLE_FAULT_SCHEMA,
                 "training_report_sha256": "training-hash", "selection_report_sha256": file_hash(path),
                 "checkpoints": [{"name": "snapshot", "checkpoint_sha256": "weights-hash"}],
             }

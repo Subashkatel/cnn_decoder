@@ -14,12 +14,15 @@ from submit_training_loop import PROJECT_ROOT, check_environment, freeze_source,
 
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from training_data.planar_488.native_protocol import NATIVE_TARGET_SCHEMAS
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / ".runtime/native_runs" / timestamp)
     parser.add_argument("--model-profile", choices=("compact_context", "wide_context"), default="compact_context")
+    parser.add_argument("--target-protocol", choices=tuple(NATIVE_TARGET_SCHEMAS), default="whole_fault")
     parser.add_argument("--steps", type=int, default=16000)
     parser.add_argument("--training-seconds", type=float, default=1500)
     parser.add_argument("--validation-shots-per-case", type=int, default=16384)
@@ -29,7 +32,7 @@ def main():
     from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
 
     NativeTrainingConfiguration(steps=arguments.steps, model_profile=arguments.model_profile,
-                                seed_base=arguments.seed_base)
+                                seed_base=arguments.seed_base, target_protocol=arguments.target_protocol)
     if not math.isfinite(arguments.training_seconds):
         parser.error("Runtime budget must be finite")
     if min(arguments.training_seconds, arguments.validation_shots_per_case, arguments.test_shots_per_case) <= 0:
@@ -55,6 +58,7 @@ def main():
     receipt = {
         "source_revision": snapshot["revision"], "source": str(source),
         "seed_base": arguments.seed_base, "model_profile": arguments.model_profile,
+        "target_protocol": arguments.target_protocol,
         "training_output": str(training_output), "comparison_output": str(comparison_output),
         "training_python": sys.executable, "cleanup_python": str(cleanup_python),
         "steps": arguments.steps,
@@ -69,6 +73,7 @@ def main():
         "--output", str(training_output), "--steps", str(arguments.steps),
         "--seconds", str(arguments.training_seconds), "--seed-base", str(arguments.seed_base),
         "--model-profile", arguments.model_profile,
+        "--target-protocol", arguments.target_protocol,
     ], environment)
     receipt["training_job"] = training_id
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")

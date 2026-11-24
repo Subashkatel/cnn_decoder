@@ -1,12 +1,15 @@
 """Recorded native training settings and independent physical sample streams."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
-from training_data.planar_488.learning import CheckpointFormat
+import torch
+
+from training_data.planar_488.learning import CheckpointFormat, read_checkpoint
 from training_data.planar_488.model import MODEL_PROFILES
-from training_data.planar_488.native_comparison import NATIVE_MEMORY_CASES
+from training_data.planar_488.native_comparison import NATIVE_MEMORY_CASES, validate_native_format
 from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDDING
 from training_data.planar_488.optimization import validate_optimizer_options
+from training_data.planar_488.native_protocol import native_target_schema
 from training_data.planar_488.whole_fault_targets import WHOLE_FAULT_SCHEMA
 
 
@@ -38,9 +41,11 @@ class NativeTrainingConfiguration:
     gradient_clip: float = 5.0
     tf32: bool = True
     seed_base: int = 202611230000
+    target_protocol: str = "whole_fault"
 
     def __post_init__(self):
         validate_optimizer_options(self)
+        native_target_schema(self.target_protocol)
         if self.distance < 3 or self.distance % 4 != 3:
             raise ValueError("This native construction requires distance 3, 7, 11, ...")
         if self.rounds < 1 or self.batch_size < 1:
@@ -67,3 +72,32 @@ class NativeTrainingConfiguration:
         stream_index = SAMPLE_STREAMS.index(stream)
         stream_start = self.seed_base + stream_index * STREAM_SEED_SPACING
         return stream_start + case_index * CASE_SEED_SPACING + offset
+
+
+def record_native_configuration(configuration: NativeTrainingConfiguration) -> dict:
+    """Keep whole-fault checkpoint identity identical to the original saved recipe.
+
+    The schema explicitly identifies whole-fault semantics. Omitting its default
+    selector preserves exact resume of checkpoints written before the selector.
+    Experimental protocols always record their name as well as their schema.
+    """
+    recorded = asdict(configuration)
+    if configuration.target_protocol == "whole_fault":
+        del recorded["target_protocol"]
+    return recorded
+
+
+def native_checkpoint_format(configuration: NativeTrainingConfiguration) -> CheckpointFormat:
+    schema = native_target_schema(configuration.target_protocol)
+    return CheckpointFormat(schema, NATIVE_CORRECTION_EMBEDDING)
+
+
+def discover_native_configuration(path) -> NativeTrainingConfiguration:
+    """Dispatch a supported format, then apply the shared strict checkpoint checks."""
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    validate_native_format(saved)
+    configuration = NativeTrainingConfiguration(**saved["configuration"])
+    recorded = record_native_configuration(configuration)
+    checkpoint_format = native_checkpoint_format(configuration)
+    read_checkpoint(path, recorded, "cpu", checkpoint_format=checkpoint_format)
+    return configuration

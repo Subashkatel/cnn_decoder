@@ -1,4 +1,4 @@
-"""Train native whole-fault correction targets on CUDA with resumable checkpoints."""
+"""Train versioned native correction targets on CUDA with resumable checkpoints."""
 
 import argparse
 import copy
@@ -12,16 +12,18 @@ import numpy as np
 import torch
 
 from training_data.planar_488.gpu_native_sampling import GpuNativeSampler
-from training_data.planar_488.jobs.native_configuration import CASES, NATIVE_CHECKPOINT_FORMAT
+from training_data.planar_488.jobs.native_configuration import CASES, discover_native_configuration
 from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
+from training_data.planar_488.jobs.native_configuration import native_checkpoint_format, record_native_configuration
 from training_data.planar_488.jobs.runtime import RunBudget, STOPPED_EARLY_EXIT_CODE
 from training_data.planar_488.jobs.runtime import compare_backends, configure_precision
 from training_data.planar_488.jobs.runtime import environment_record, require_cuda_allocation
-from training_data.planar_488.learning import load_checkpoint, read_checkpoint
+from training_data.planar_488.learning import load_checkpoint
 from training_data.planar_488.learning import save_checkpoint, train_one_step
 from training_data.planar_488.model import MODEL_PROFILES, build_predecoder
 from training_data.planar_488.model import initialize_output_bias, masked_binary_loss
 from training_data.planar_488.native_sampling import build_native_training_case
+from training_data.planar_488.native_protocol import NATIVE_TARGET_SCHEMAS
 from training_data.planar_488.optimization import build_optimizer, learning_rate_for_step
 from training_data.planar_488.optimization import set_learning_rate, update_averaged_model
 from training_data.reports import file_hash, recorded_attempt, write_report
@@ -54,13 +56,14 @@ def build_samplers(configuration, probability, device):
     for basis, phase in CASES:
         case = build_native_training_case(
             configuration.distance, configuration.rounds, basis, phase, probability,
+            target_protocol=configuration.target_protocol,
         )
         samplers.append(GpuNativeSampler(case, device=device))
     return samplers
 
 
 def verify_sampler(sampler, seed):
-    """Check CPU/GPU encoding and complete-source residuals through the inference mask."""
+    """Check CPU/GPU encoding and source-channel residuals through the inference mask."""
     batch = sampler.sample(shots=16, seed=seed)
     codes = batch.source_codes.cpu().numpy()
     expected = sampler.case.encode_codes(codes)
@@ -122,9 +125,11 @@ def prepare_session(configuration, output, device, report, resume):
     report["parameters"] = sum(parameter.numel() for parameter in model.parameters())
     report["completed_steps"] = 0
     if resume is not None:
+        recorded = record_native_configuration(configuration)
+        checkpoint_format = native_checkpoint_format(configuration)
         report["completed_steps"] = load_checkpoint(
-            resume, model, optimizer, asdict(configuration), device,
-            inference_model=averaged_model, checkpoint_format=NATIVE_CHECKPOINT_FORMAT,
+            resume, model, optimizer, recorded, device,
+            inference_model=averaged_model, checkpoint_format=checkpoint_format,
         )
         restored_step = report["completed_steps"]
         report["history"] = [entry for entry in report["history"] if entry["step"] <= restored_step]
@@ -153,9 +158,12 @@ def validation_loss(session):
 def publish_checkpoint(session, step, filename):
     """Share the checkpoint implementation with the older pipeline, using explicit semantics."""
     path = session.output / filename
+    configuration = session.configuration
+    recorded = record_native_configuration(configuration)
+    checkpoint_format = native_checkpoint_format(configuration)
     save_checkpoint(
-        path, session.model, session.optimizer, step, asdict(session.configuration),
-        inference_model=session.averaged_model, checkpoint_format=NATIVE_CHECKPOINT_FORMAT,
+        path, session.model, session.optimizer, step, recorded,
+        inference_model=session.averaged_model, checkpoint_format=checkpoint_format,
     )
     return {"name": path.stem, "file": filename, "step": step, "sha256": file_hash(path)}
 
@@ -223,20 +231,21 @@ def run(configuration, output, *, seconds, resume=None, validation_interval=500,
     report_path = output / "report.json"
     if report_path.exists() and resume is None:
         raise ValueError("Output exists; choose a new directory or pass --resume")
+    checkpoint_format = native_checkpoint_format(configuration)
     report = {
-        "training_schema": NATIVE_CHECKPOINT_FORMAT.training_schema,
-        "embedding": NATIVE_CHECKPOINT_FORMAT.embedding,
-        "configuration": asdict(configuration), "status": "preparing",
+        "training_schema": checkpoint_format.training_schema,
+        "embedding": checkpoint_format.embedding,
+        "configuration": record_native_configuration(configuration), "status": "preparing",
         "history": [], "checkpoints": [], "attempts": [],
-        "scope": "Native whole-fault CUDA training. Every physical fault remains in the detector input. Eligible complete sources define local targets; unmatched faults remain for cleanup. Label validation loss is a training diagnostic, not a logical-error metric. Cleanup policy selection and final testing use separate sample streams.",
+        "scope": "Native CUDA training with the recorded target protocol. Every physical fault remains in the detector input. Unmatched source effects remain for cleanup. Label validation loss is a training diagnostic, not a logical-error metric. Cleanup policy selection and final testing use separate sample streams.",
     }
     if report_path.exists():
         report = json.loads(report_path.read_text())
-        if report.get("training_schema") != NATIVE_CHECKPOINT_FORMAT.training_schema:
+        if report.get("training_schema") != checkpoint_format.training_schema:
             raise ValueError("Resume report has different correction-label semantics")
-        if report.get("embedding") != NATIVE_CHECKPOINT_FORMAT.embedding:
+        if report.get("embedding") != checkpoint_format.embedding:
             raise ValueError("Resume report has a different input and correction layout")
-        if report["configuration"] != asdict(configuration):
+        if report["configuration"] != record_native_configuration(configuration):
             raise ValueError("Resume configuration differs from the saved run")
     budget = RunBudget(seconds)
     with recorded_attempt(report_path, report), budget.handle_signals():
@@ -258,6 +267,7 @@ def main(argv=None):
     parser.add_argument("--validation-interval", type=int, default=500)
     parser.add_argument("--checkpoint-interval", type=int, default=4000)
     parser.add_argument("--model-profile", choices=tuple(MODEL_PROFILES))
+    parser.add_argument("--target-protocol", choices=tuple(NATIVE_TARGET_SCHEMAS))
     integer_fields = ("distance", "rounds", "batch_size", "steps", "warmup_steps", "seed_base")
     float_fields = ("probability", "training_probability", "learning_rate", "weight_decay",
                     "ema_decay", "gradient_clip")
@@ -272,8 +282,8 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     configuration = asdict(defaults)
     if arguments.resume is not None:
-        saved = read_checkpoint(arguments.resume, None, "cpu", checkpoint_format=NATIVE_CHECKPOINT_FORMAT)
-        configuration = saved["configuration"]
+        saved_configuration = discover_native_configuration(arguments.resume)
+        configuration = asdict(saved_configuration)
     for name in asdict(defaults):
         supplied = getattr(arguments, name)
         if supplied is not None:

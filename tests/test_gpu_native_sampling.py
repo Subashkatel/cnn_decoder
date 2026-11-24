@@ -23,6 +23,8 @@ class GpuNativeSamplingTests(unittest.TestCase):
         torch.backends.cudnn.allow_tf32 = False
         cls.case = build_native_training_case(3, 3, "Z", 0, .003)
         cls.sampler = GpuNativeSampler(cls.case)
+        factor_case = build_native_training_case(3, 3, "Z", 0, .003, target_protocol="pauli_factor")
+        cls.factor_sampler = GpuNativeSampler(factor_case)
 
     @classmethod
     def tearDownClass(cls):
@@ -30,32 +32,44 @@ class GpuNativeSamplingTests(unittest.TestCase):
         torch.backends.cudnn.allow_tf32 = cls.previous_cudnn_tf32
 
     def test_full_sample_and_actual_masked_effects_agree_with_cpu(self):
-        batch = self.sampler.sample(shots=64, seed=27182845000500)
+        for sampler in (self.sampler, self.factor_sampler):
+            with self.subTest(schema=sampler.case.schema):
+                self.assert_batch_matches_cpu(sampler)
+
+    def assert_batch_matches_cpu(self, sampler):
+        batch = sampler.sample(shots=64, seed=27182845000500)
         source_codes = batch.source_codes.cpu().numpy()
-        expected = self.case.encode_codes(source_codes)
+        expected = sampler.case.encode_codes(source_codes)
         np.testing.assert_array_equal(batch.inputs.cpu().numpy(), expected.inputs)
         np.testing.assert_array_equal(batch.labels.cpu().numpy(), expected.labels)
         np.testing.assert_array_equal(batch.target_mask.cpu().numpy(), expected.target_mask)
         np.testing.assert_array_equal(batch.detectors.cpu().numpy(), expected.detectors)
         np.testing.assert_array_equal(batch.logical.cpu().numpy(), expected.logical)
-        detector_effect, logical_effect = self.sampler.correction_effect(batch.labels)
-        remaining_codes = self.case.targets.remaining_codes(source_codes)
-        remaining = self.case.response.evaluate_codes(remaining_codes)
+        self.assertEqual(batch.schema, sampler.case.schema)
+        self.assertEqual(batch.labels.dtype, torch.float32)
+        detector_effect, logical_effect = sampler.correction_effect(batch.labels)
+        remaining_codes = sampler.case.targets.remaining_codes(source_codes)
+        remaining = sampler.case.response.evaluate_codes(remaining_codes)
         residual = batch.detectors.cpu().numpy() ^ detector_effect.cpu().numpy()
         residual_logical = batch.logical.cpu().numpy() ^ logical_effect.cpu().numpy()
         np.testing.assert_array_equal(residual, remaining.detectors)
         np.testing.assert_array_equal(residual_logical, remaining.logical)
 
     def test_public_training_step_accepts_nine_channel_gpu_batches(self):
+        for sampler in (self.sampler, self.factor_sampler):
+            with self.subTest(schema=sampler.case.schema):
+                self.assert_training_step_updates_weights(sampler)
+
+    def assert_training_step_updates_weights(self, sampler):
         torch.manual_seed(27182845000600)
-        batch = self.sampler.sample(shots=16, seed=27182845000700)
+        batch = sampler.sample(shots=16, seed=27182845000700)
         model = build_predecoder(3, 3, "inspection", input_channels=9)
         cpu_model = copy.deepcopy(model)
-        model = model.to(self.sampler.device)
-        compare_backends(cpu_model, model, batch, self.sampler.device)
+        model = model.to(sampler.device)
+        compare_backends(cpu_model, model, batch, sampler.device)
         before = [parameter.detach().clone() for parameter in model.parameters()]
         optimizer = torch.optim.SGD(model.parameters(), lr=.01)
-        loss = train_one_step(model, optimizer, batch, self.sampler.device)
+        loss = train_one_step(model, optimizer, batch, sampler.device)
         self.assertTrue(np.isfinite(loss))
         changed = [not torch.equal(previous, parameter)
                    for previous, parameter in zip(before, model.parameters())]

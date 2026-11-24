@@ -1,14 +1,13 @@
 """Prepare native validation trials or fresh final trials after a frozen selection."""
 
 import argparse
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
 from training_data.planar_488.jobs.native_configuration import CASES, CASE_SEED_SPACING
-from training_data.planar_488.jobs.native_configuration import NATIVE_CHECKPOINT_FORMAT
 from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
+from training_data.planar_488.jobs.native_configuration import native_checkpoint_format, record_native_configuration
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record
 from training_data.planar_488.jobs.runtime import require_cuda_allocation
 from training_data.planar_488.jobs.train_native import build_samplers, verify_sampler
@@ -50,9 +49,11 @@ def load_native_model(directory, entry, configuration, device):
         configuration.distance, configuration.rounds, configuration.model_profile,
         input_channels=9,
     )
+    recorded = record_native_configuration(configuration)
+    checkpoint_format = native_checkpoint_format(configuration)
     load_model_weights(
-        path, model, asdict(configuration), device,
-        checkpoint_format=NATIVE_CHECKPOINT_FORMAT,
+        path, model, recorded, device,
+        checkpoint_format=checkpoint_format,
     )
     return model.to(device).eval()
 
@@ -162,13 +163,14 @@ def run(arguments):
         policies.update(per_entry[entry["name"]])
         checkpoints.append({
             "name": entry["name"], "training_step": entry["step"],
-            "configuration": asdict(configuration), "checkpoint_sha256": entry["sha256"],
+            "configuration": record_native_configuration(configuration), "checkpoint_sha256": entry["sha256"],
             "validation": [], "test": [],
         })
+    checkpoint_format = native_checkpoint_format(configuration)
     report = {
         "comparison_schema": NATIVE_COMPARISON_SCHEMA,
-        "training_schema": NATIVE_CHECKPOINT_FORMAT.training_schema,
-        "embedding": NATIVE_CHECKPOINT_FORMAT.embedding,
+        "training_schema": checkpoint_format.training_schema,
+        "embedding": checkpoint_format.embedding,
         "status": "preparing", "phase": arguments.phase,
         "checkpoints": checkpoints, "policies": policies,
         "training_report_sha256": training_hash,

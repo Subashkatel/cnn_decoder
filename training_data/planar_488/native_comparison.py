@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from training_data.planar_488.native_corrections import NATIVE_CORRECTION_EMBEDDING
-from training_data.planar_488.whole_fault_targets import WHOLE_FAULT_SCHEMA
+from training_data.planar_488.native_protocol import native_target_protocol, native_target_schema
 from training_data.reports import file_hash
 
 
@@ -24,10 +24,15 @@ NATIVE_CORRECTION_POLICIES = {
 
 def validate_native_format(record):
     """A geometric layout alone cannot distinguish different correction targets."""
-    if record.get("training_schema") != WHOLE_FAULT_SCHEMA:
-        raise ValueError("The record has different native correction-label semantics")
+    protocol = native_target_protocol(record.get("training_schema"))
     if record.get("embedding") != NATIVE_CORRECTION_EMBEDDING:
         raise ValueError("The record has a different native input and correction layout")
+    configuration = record.get("configuration")
+    if configuration is not None:
+        recorded_protocol = configuration.get("target_protocol", "whole_fault")
+        native_target_schema(recorded_protocol)
+        if protocol != recorded_protocol:
+            raise ValueError("Configuration and checkpoint target protocol disagree")
 
 
 def read_native_training_report(directory: Path):
@@ -77,6 +82,8 @@ def validate_native_prepared(prepared, phase):
     if not prepared.get("checkpoints"):
         raise ValueError("Native comparison requires at least one checkpoint")
     for checkpoint in prepared["checkpoints"]:
+        checkpoint_format = dict(prepared, configuration=checkpoint.get("configuration"))
+        validate_native_format(checkpoint_format)
         cases = [(case["basis"], case["start_phase"]) for case in checkpoint[phase]]
         if tuple(cases) != NATIVE_MEMORY_CASES:
             raise ValueError("Native comparison requires both bases and starting phases")
@@ -87,6 +94,8 @@ def validate_final_selection(prepared, selection_path):
     if file_hash(selection_path) != prepared.get("selection_report_sha256"):
         raise ValueError("Validation choices changed after final sample generation")
     selection = read_frozen_selection(selection_path, prepared["training_report_sha256"])
+    if prepared.get("training_schema") != selection["training_schema"]:
+        raise ValueError("Final samples and validation use different target protocols")
     per_checkpoint = selected_policies(selection)
     checkpoints = {entry["name"]: entry for entry in prepared["checkpoints"]}
     if not set(per_checkpoint) <= set(checkpoints):
