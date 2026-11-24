@@ -12,6 +12,7 @@ import numpy as np
 from training_data.planar_488.comparison import paired_changes, read_prepared_case
 from training_data.planar_488.comparison import select_candidate
 from training_data.planar_488.evaluation import wilson_interval
+from training_data.planar_488.cleanup_decoder import CleanupPredictions
 from training_data.planar_488.nvidia_cleanup import NvidiaCleanup, PRESETS
 from training_data.reports import file_hash, recorded_attempt, write_report
 
@@ -22,7 +23,18 @@ def decode_batch(cleanup, detectors, expected):
     cleanup.decode(detectors[:chunk_size])
     cleanup.cuda.deviceSynchronize()
     started = time.perf_counter()
-    decoded = cleanup.decode(detectors)
+    # A backend that owns batching needs the full cohort to pack across boundaries.
+    if getattr(type(cleanup), "manages_batch_size", False):
+        decoded = cleanup.decode(detectors)
+    else:
+        logical = np.empty_like(expected, dtype=bool)
+        unreliable = np.empty(len(detectors), dtype=bool)
+        for first in range(0, len(detectors), chunk_size):
+            last = first + chunk_size
+            predictions = cleanup.decode(detectors[first:last])
+            logical[first:last] = predictions.logical
+            unreliable[first:last] = predictions.unreliable
+        decoded = CleanupPredictions(logical=logical, unreliable=unreliable)
     cleanup.cuda.deviceSynchronize()
     seconds = time.perf_counter() - started
     wrong = np.any(decoded.logical != expected, axis=1)

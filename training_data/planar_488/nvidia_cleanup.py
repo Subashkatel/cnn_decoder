@@ -15,6 +15,8 @@ PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs", "bp10-minllr-jobs-packed
 class NvidiaCleanup:
     """Decode batches on one allocated GPU and verify detector parity."""
 
+    manages_batch_size = True
+
     def __init__(self, circuit, preset="bp10-minllr-jobs", batch_size=64):
         if not os.environ.get("SLURM_JOB_ID"):
             raise RuntimeError("NVIDIA cleanup must run inside a Slurm GPU allocation")

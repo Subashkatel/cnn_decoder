@@ -9,6 +9,7 @@ import numpy as np
 import stim
 
 from training_data.planar_488.nvidia_cleanup import NvidiaCleanup
+from training_data.planar_488.jobs.compare_gpu_cleanup import decode_batch
 
 
 class ExternalDecoder:
@@ -94,6 +95,11 @@ class NvidiaCleanupPackingTests(unittest.TestCase):
         self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
         packed.decode(np.zeros((65, 2), dtype=bool))
         self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
+        packed.decoder.batch_sizes.clear()
+        logical_truth = np.ones((193, 1), dtype=bool)
+        measured = decode_batch(packed, detectors, logical_truth)
+        self.assertFalse(any(shot["failed"] for shot in measured["samples"]))
+        self.assertEqual(packed.decoder.batch_sizes, [42, 64, 64])
 
     def test_empty_and_invalid_batches_do_not_reach_the_gpu(self):
         cleanup = cleanup_with_external_decoder("bp10-minllr-jobs-packed")
