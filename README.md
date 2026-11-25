@@ -113,6 +113,9 @@ for its labels, output layout and logical-frame convention.
 sbatch scripts/train_atomic.sbatch --distance 7 --rounds 7
 ```
 
+For a short execution check, use `--distance 3 --rounds 1 --steps 16
+--batch-size 4 --loss-validation-shots 4` instead.
+
 Each new run initializes fresh feature weights and physical class-prior output
 biases. Physical setup is compiled once inside the allocation; fresh full-noise
 training batches are then sampled on CUDA. The job uses one MIG GPU and one CPU.
