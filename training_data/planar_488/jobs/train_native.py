@@ -150,6 +150,7 @@ def prepare_session(configuration, output, device, report, resume, *, setup_cach
         report["history"] = [entry for entry in report["history"] if entry["step"] <= restored_step]
         report["checkpoints"] = [entry for entry in report["checkpoints"] if entry["step"] <= restored_step]
         report["resumed_checkpoint"] = {"path": str(resume), "sha256": file_hash(resume), "step": restored_step}
+    report["training_shots"] = report["completed_steps"] * configuration.batch_size
     return NativeLearningSession(
         configuration=configuration, output=output, device=device,
         samplers=samplers, validation_batches=validation_batches,
@@ -184,11 +185,13 @@ def publish_checkpoint(session, step, filename):
 
 
 def publish_progress(session, step, training_loss, *, snapshot):
+    """Publish label loss and cumulative training histories with the saved step."""
     held_out_loss = validation_loss(session)
     session.report["history"].append({
         "step": step, "training_loss": training_loss, "validation_loss": held_out_loss,
     })
     session.report["completed_steps"] = step
+    session.report["training_shots"] = step * session.configuration.batch_size
     session.report["latest_checkpoint"] = publish_checkpoint(session, step, "latest.pt")
     if snapshot:
         filename = f"step_{step:09d}.pt"
