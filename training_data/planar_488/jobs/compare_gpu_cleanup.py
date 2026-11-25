@@ -13,7 +13,7 @@ from training_data.planar_488.comparison import paired_changes, read_prepared_ca
 from training_data.planar_488.comparison import select_candidate
 from training_data.planar_488.evaluation import wilson_interval
 from training_data.planar_488.cleanup_decoder import CleanupPredictions
-from training_data.planar_488.nvidia_cleanup import NvidiaCleanup, PRESETS
+from training_data.planar_488.nvidia_cleanup import DEFAULT_PRESETS, NvidiaCleanup, PRESETS
 from training_data.reports import file_hash, recorded_attempt, write_report
 
 
@@ -174,7 +174,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--presets", choices=PRESETS, nargs="+", default=list(PRESETS))
+    parser.add_argument("--presets", choices=PRESETS, nargs="+", default=list(DEFAULT_PRESETS))
     arguments = parser.parse_args()
     if not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("Submit GPU cleanup through Slurm")

@@ -440,6 +440,12 @@ Both cleanup alone and the neural pipeline receive this same optimization.
 Packing and parity checks are included in cleanup time. Keep the ordinary
 preset when checking its per-shot equivalence on a new decoder configuration.
 
+For an alternative repair stage, set
+`NATIVE_CLEANUP_PRESET=bp10-minllr-osd0-packed`. This uses NVIDIA's
+ten-iteration BP and minimum-LLR ordering with OSD-0 repair.
+`bp10-minllr-osd0` provides the same settings without packing. Compare logical
+failures and total pipeline time when choosing between OSD-0 and JOBS.
+
 The launcher uses physical chunks and inference batches of 128, independently
 of the training batch size. `NATIVE_PHYSICAL_CHUNK_SIZE` and
 `NATIVE_INFERENCE_BATCH_SIZE` override them. Validation records these settings;

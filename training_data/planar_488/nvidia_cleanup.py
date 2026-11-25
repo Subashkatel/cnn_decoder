@@ -9,7 +9,8 @@ from training_data.planar_488.bp_cleanup import fault_matrices
 from training_data.planar_488.cleanup_decoder import CleanupPredictions, CleanupShot
 
 
-PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs", "bp10-minllr-jobs-packed")
+DEFAULT_PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs", "bp10-minllr-jobs-packed")
+PRESETS = DEFAULT_PRESETS + ("bp10-minllr-osd0", "bp10-minllr-osd0-packed")
 
 
 class NvidiaCleanup:
@@ -33,8 +34,8 @@ class NvidiaCleanup:
         self.cuda = cupy.cuda.runtime
         self.dem = circuit.detector_error_model(approximate_disjoint_errors=True)
         self.matrices = fault_matrices(self.dem)
-        self.pack_zero_syndromes = preset == "bp10-minllr-jobs-packed"
-        backend_preset = "bp10-minllr-jobs" if self.pack_zero_syndromes else preset
+        self.pack_zero_syndromes = preset.endswith("-packed")
+        backend_preset = preset.removesuffix("-packed")
         self.settings = nv_qldpc.preset(backend_preset)
         self.preset = preset
         self.batch_size = batch_size

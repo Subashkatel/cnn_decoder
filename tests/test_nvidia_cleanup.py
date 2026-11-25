@@ -36,7 +36,7 @@ class ExternalDecoder:
         return SimpleNamespace(result=estimates)
 
 
-def cleanup_with_external_decoder(preset):
+def cleanup_with_external_decoder(preset, *, requested_presets=None):
     """Exercise public construction while replacing only unavailable GPU packages."""
     circuit = stim.Circuit("""
         R 0 1 2
@@ -48,7 +48,13 @@ def cleanup_with_external_decoder(preset):
     """)
     runtime = SimpleNamespace(getDeviceCount=lambda: 1, deviceSynchronize=lambda: None)
     cupy = SimpleNamespace(cuda=SimpleNamespace(runtime=runtime))
-    plugin = SimpleNamespace(preset=lambda name: {})
+
+    def options_for_preset(name):
+        if requested_presets is not None:
+            requested_presets.append(name)
+        return {}
+
+    plugin = SimpleNamespace(preset=options_for_preset)
     quantum_error_correction = SimpleNamespace(
         get_decoder=lambda name, matrix, **options: ExternalDecoder(matrix),
     )
@@ -65,6 +71,26 @@ def cleanup_with_external_decoder(preset):
 
 
 class NvidiaCleanupPackingTests(unittest.TestCase):
+    def test_osd0_packing_uses_the_official_preset_and_preserves_all_logical_results(self):
+        requested_presets = []
+        plain = cleanup_with_external_decoder(
+            "bp10-minllr-osd0", requested_presets=requested_presets,
+        )
+        packed = cleanup_with_external_decoder(
+            "bp10-minllr-osd0-packed", requested_presets=requested_presets,
+        )
+        detectors = np.zeros((193, 2), dtype=bool)
+        detectors[1::3, 0] = True
+        detectors[2::3, 1] = True
+        expected = plain.decode(detectors)
+        actual = packed.decode(detectors)
+
+        self.assertEqual(requested_presets, ["bp10-minllr-osd0", "bp10-minllr-osd0"])
+        np.testing.assert_array_equal(actual.logical, expected.logical)
+        np.testing.assert_array_equal(actual.unreliable, expected.unreliable)
+        self.assertTrue(actual.logical.all(), "Retain the backend's nonzero zero-syndrome choice")
+        self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
+
     def test_cached_zero_syndrome_retains_an_unreliable_backend_result(self):
         plain = cleanup_with_external_decoder("bp10-minllr-jobs")
         packed = cleanup_with_external_decoder("bp10-minllr-jobs-packed")
