@@ -1,4 +1,4 @@
-"""Optional NVIDIA GPU cleanup on the full native detector-error matrix."""
+"""NVIDIA belief propagation and repair on the full native detector-error matrix."""
 
 import importlib.metadata
 import os
@@ -10,11 +10,14 @@ from training_data.planar_488.cleanup_decoder import CleanupPredictions, Cleanup
 
 
 DEFAULT_PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs", "bp10-minllr-jobs-packed")
-PRESETS = DEFAULT_PRESETS + ("bp10-minllr-osd0", "bp10-minllr-osd0-packed")
+PRESETS = DEFAULT_PRESETS + (
+    "bp10-minllr-osd0", "bp10-minllr-osd0-packed",
+    "bp10-minllr-jobs-draw1", "bp10-minllr-jobs-draw1-packed",
+)
 
 
 class NvidiaCleanup:
-    """Decode batches on one allocated GPU and verify detector parity."""
+    """Use GPU BP with GPU JOBS or one host OSD worker, then verify parity."""
 
     manages_batch_size = True
 
@@ -36,7 +39,14 @@ class NvidiaCleanup:
         self.matrices = fault_matrices(self.dem)
         self.pack_zero_syndromes = preset.endswith("-packed")
         backend_preset = preset.removesuffix("-packed")
-        self.settings = nv_qldpc.preset(backend_preset)
+        overrides = {}
+        if backend_preset == "bp10-minllr-jobs-draw1":
+            backend_preset = "bp10-minllr-jobs"
+            overrides["jobs_draws"] = 1
+        self.settings = nv_qldpc.preset(backend_preset, **overrides)
+        repair_method = self.settings.get("osd_method")
+        if repair_method in (1, 2, 3):
+            self.settings["osd_batch_size"] = 1
         self.preset = preset
         self.batch_size = batch_size
         self.zero_prediction = None

@@ -440,11 +440,16 @@ Both cleanup alone and the neural pipeline receive this same optimization.
 Packing and parity checks are included in cleanup time. Keep the ordinary
 preset when checking its per-shot equivalence on a new decoder configuration.
 
-For an alternative repair stage, set
-`NATIVE_CLEANUP_PRESET=bp10-minllr-osd0-packed`. This uses NVIDIA's
-ten-iteration BP and minimum-LLR ordering with OSD-0 repair.
-`bp10-minllr-osd0` provides the same settings without packing. Compare logical
-failures and total pipeline time when choosing between OSD-0 and JOBS.
+`NATIVE_CLEANUP_PRESET=bp10-minllr-jobs-draw1-packed` uses one JOBS column
+ordering by forwarding `jobs_draws=1` to NVIDIA's GPU repair stage. The plain
+`bp10-minllr-jobs-draw1` variant disables packing. The ordinary JOBS presets
+retain the SDK's search defaults. Compare logical failures and total time
+before selecting the smaller search budget.
+
+`bp10-minllr-osd0` and `bp10-minllr-osd0-packed` combine GPU BP with host
+OSD-0 repair. These and `bp60-osd0` use one host worker in this wrapper.
+[NVIDIA's API reference](https://nvidia.github.io/cudaq-qec/api/qec/python_api.html)
+distinguishes host OSD processing from the GPU JOBS search.
 
 The launcher uses physical chunks and inference batches of 128, independently
 of the training batch size. `NATIVE_PHYSICAL_CHUNK_SIZE` and

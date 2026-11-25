@@ -49,15 +49,24 @@ def cleanup_with_external_decoder(preset, *, requested_presets=None):
     runtime = SimpleNamespace(getDeviceCount=lambda: 1, deviceSynchronize=lambda: None)
     cupy = SimpleNamespace(cuda=SimpleNamespace(runtime=runtime))
 
-    def options_for_preset(name):
+    def options_for_preset(name, **overrides):
         if requested_presets is not None:
             requested_presets.append(name)
-        return {}
+        options = {}
+        if name.endswith("-osd0"):
+            options["osd_method"] = 1
+        elif name.endswith("-jobs"):
+            options["osd_method"] = 4
+        options.update(overrides)
+        return options
+
+    def build_external_decoder(name, matrix, **options):
+        decoder = ExternalDecoder(matrix)
+        decoder.creation_options = options
+        return decoder
 
     plugin = SimpleNamespace(preset=options_for_preset)
-    quantum_error_correction = SimpleNamespace(
-        get_decoder=lambda name, matrix, **options: ExternalDecoder(matrix),
-    )
+    quantum_error_correction = SimpleNamespace(get_decoder=build_external_decoder)
     modules = {
         "cupy": cupy,
         "cudaq_qec": quantum_error_correction,
@@ -86,9 +95,35 @@ class NvidiaCleanupPackingTests(unittest.TestCase):
         actual = packed.decode(detectors)
 
         self.assertEqual(requested_presets, ["bp10-minllr-osd0", "bp10-minllr-osd0"])
+        self.assertEqual(plain.decoder.creation_options["osd_batch_size"], 1)
+        self.assertEqual(packed.decoder.creation_options["osd_batch_size"], 1)
         np.testing.assert_array_equal(actual.logical, expected.logical)
         np.testing.assert_array_equal(actual.unreliable, expected.unreliable)
         self.assertTrue(actual.logical.all(), "Retain the backend's nonzero zero-syndrome choice")
+        self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
+
+    def test_one_draw_jobs_keeps_repair_on_the_gpu_and_preserves_packed_logical_choices(self):
+        requested_presets = []
+        plain = cleanup_with_external_decoder(
+            "bp10-minllr-jobs-draw1", requested_presets=requested_presets,
+        )
+        packed = cleanup_with_external_decoder(
+            "bp10-minllr-jobs-draw1-packed", requested_presets=requested_presets,
+        )
+        detectors = np.zeros((193, 2), dtype=bool)
+        detectors[1::3, 0] = True
+        detectors[2::3, 1] = True
+        expected = plain.decode(detectors)
+        actual = packed.decode(detectors)
+
+        self.assertEqual(requested_presets, ["bp10-minllr-jobs", "bp10-minllr-jobs"])
+        self.assertEqual(plain.decoder.creation_options["jobs_draws"], 1)
+        self.assertEqual(packed.decoder.creation_options["jobs_draws"], 1)
+        self.assertNotIn("osd_batch_size", packed.decoder.creation_options)
+        np.testing.assert_array_equal(actual.logical, expected.logical)
+        np.testing.assert_array_equal(actual.unreliable, expected.unreliable)
+        self.assertTrue(actual.logical.all())
+        self.assertFalse(actual.unreliable.any())
         self.assertEqual(packed.decoder.batch_sizes, [64, 64, 64])
 
     def test_cached_zero_syndrome_retains_an_unreliable_backend_result(self):
