@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from tests.test_atomic_sampling import selected_source_histories
+from training_data.planar_488.atomic_inference import AtomicPredecoder
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_model import atomic_binary_loss, build_atomic_predecoder
 from training_data.planar_488.atomic_model import output_slot_priors
@@ -69,6 +70,39 @@ class GpuAtomicSamplingTests(unittest.TestCase):
             actual = sampler.read_logits(dense)
             torch.testing.assert_close(actual[0], expected, rtol=0, atol=0)
             torch.testing.assert_close(actual[1], expected, rtol=0, atol=0)
+
+    def test_detector_only_inference_preserves_complete_actions_and_abstention(self):
+        class FixedLogits(torch.nn.Module):
+            def __init__(self, values):
+                super().__init__()
+                self.register_buffer("values", values)
+
+            def forward(self, inputs):
+                return self.values.expand(len(inputs), -1, -1, -1, -1)
+
+        for sampler in self.samplers:
+            batch = sampler.sample(shots=5, seed=891402709)
+            dense = torch.full((1, *sampler.output_shape), -20., device=sampler.device)
+            selected = np.zeros((5, len(sampler.valid_classes)), dtype=bool)
+            for class_offset in (0, len(sampler.valid_classes) // 2, len(sampler.valid_classes) - 1):
+                channel, time, row, column = sampler.case.marker_positions[class_offset]
+                dense[:, channel, time, row, column] = 20.
+                selected[:, class_offset] = True
+            predecoder = AtomicPredecoder(FixedLogits(dense), self.cases, sampler.device)
+            physical = sampler.case.physical_case
+            prediction = predecoder.predict_batch(
+                batch.detectors, basis=physical.basis, start_phase=physical.start_phase, threshold=.5,
+            )
+            expected = sampler.case.correction_effect(selected)
+            np.testing.assert_array_equal(prediction.selected_classes.cpu().numpy(), selected)
+            np.testing.assert_array_equal(prediction.logical_correction.cpu().numpy(), expected.logical)
+            residual = batch.detectors.cpu().numpy() ^ expected.detectors
+            np.testing.assert_array_equal(prediction.residual_detectors.cpu().numpy(), residual)
+            abstention = predecoder.predict_batch(
+                batch.detectors, basis=physical.basis, start_phase=physical.start_phase, threshold=1.,
+            )
+            torch.testing.assert_close(abstention.residual_detectors, batch.detectors, rtol=0, atol=0)
+            self.assertFalse(abstention.logical_correction.any().item())
 
     def test_dropout_optimizer_EMA_and_sampling_resume_exactly(self):
         torch.manual_seed(891402608)
