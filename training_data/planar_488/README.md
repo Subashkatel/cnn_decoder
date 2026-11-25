@@ -108,6 +108,13 @@ native input geometry and class-marker order through
 [`atomic_identity.py`](atomic_identity.py). The native four-head workers use
 their own checkpoint and comparison formats.
 
+The [atomic comparison commands](../../README.md#select-and-test-complete-fault-classes)
+prepare one shared physical cohort for multiple models, select on validation
+logical outcomes and total stage time, then test one frozen choice using a
+separate sample role. [`atomic_comparison.py`](atomic_comparison.py) owns the
+format and selection contracts. Preparation uses PyTorch; cleanup uses the
+separate NVIDIA SDK environment and does not import PyTorch.
+
 `--probability` and `--training-probability` use Noah's SI1000 parameter `p`,
 the depolarizing probability after a CZ gate. Reset flips occur with probability
 `2p`, premeasurement flips with `5p`, and single-qubit Clifford and ordinary idle

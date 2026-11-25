@@ -162,6 +162,60 @@ example seed range follows the atomic default range; check prior run ranges in
 your workspace before treating an experiment as independent. Use `--resume`
 to continue existing optimizer progress.
 
+## Select and test complete-fault classes
+
+Install the separate cleanup environment with `bash scripts/setup_gpu_cleanup.sh`.
+The atomic comparison uses its own workers, rather than the native four-head
+comparison. Run the following stages in order, waiting for each to finish.
+Use the model's distance and rounds; the example evaluates a d7/r7 model at
+`p=0.001`. The seed base must belong to your experiment's reserved range, with
+its selection and test streams still unused.
+
+```bash
+sbatch scripts/prepare_atomic_comparison.sbatch \
+    --checkpoints model=.runtime/atomic/JOB_ID/latest.pt \
+    --phase validation --output .runtime/atomic_comparison/validation \
+    --distance 7 --rounds 7 --probability .001 \
+    --seed-base 202611250000 --shots-per-case 25000
+
+sbatch scripts/compare_atomic.sbatch \
+    --phase select --prepared .runtime/atomic_comparison/validation \
+    --output .runtime/atomic_comparison/selection
+
+sbatch scripts/prepare_atomic_comparison.sbatch \
+    --checkpoints model=.runtime/atomic/JOB_ID/latest.pt \
+    --phase test --output .runtime/atomic_comparison/test \
+    --selection .runtime/atomic_comparison/selection/comparison.json \
+    --distance 7 --rounds 7 --probability .001 \
+    --seed-base 202611250000 --shots-per-case 25000
+
+sbatch scripts/compare_atomic.sbatch \
+    --phase test --prepared .runtime/atomic_comparison/test \
+    --selection .runtime/atomic_comparison/selection/comparison.json \
+    --output .runtime/atomic_comparison/final
+```
+
+Validation compares thresholds 0.5 and 0.9 with raw NVIDIA BP10+JOBS cleanup.
+The default rule recommends an active policy only if it introduces no observed
+new failures, has reliable outputs and takes less total stage time. Raw cleanup
+remains eligible. `--selection-rule fewest_failures` instead ranks net logical
+failures while retaining the reliability and time checks. Declare that rule
+before viewing validation results. Neither rule guarantees future accuracy.
+
+Final preparation accepts only the selected checkpoint and policy, verifies
+source, arithmetic and hardware settings, and draws from the separate test
+stream. The report scores every shot, including residual histories with no
+detector events but a logical error. Timings include neural inference,
+correction conversion, transfers and cleanup. They are warmed bulk stage sums.
+
+For several models, pass unique `name=path` entries to validation preparation.
+They share identical physical histories even when trained at different noise
+rates. Supply only the chosen entry at the final stage. Preserve the source,
+environments, files and execution settings throughout the comparison. If a stage
+returns exit 75, rerun the same command with `--resume`. Preparation saves whole
+cases; cleanup saves whole decoder batches. Never redraw trials or reset output
+directories to continue a partially completed comparison.
+
 ## Native whole-fault GPU training on Della
 
 ```bash
