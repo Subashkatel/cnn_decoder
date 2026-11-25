@@ -70,13 +70,17 @@ MODEL_PROFILES = {
 
 def build_predecoder(
     distance: int, rounds: int, profile: str = "inspection", *, input_channels: int = INPUT_COUNT,
+    output_channels: int = HEAD_COUNT,
 ) -> torch.nn.Module:
-    """Use NVIDIA's configurable Conv3D class with the selected input embedding."""
+    """Use NVIDIA's Conv3D class with explicit input and correction channel counts."""
+    if output_channels < 1:
+        raise ValueError("output_channels must be positive")
     if profile not in MODEL_PROFILES:
         profile_names = ", ".join(MODEL_PROFILES)
         raise ValueError(f"Model profile must be one of: {profile_names}")
     selected_profile = MODEL_PROFILES[profile]
     filters = list(selected_profile.filters)
+    filters[-1] = output_channels
     kernels = list(selected_profile.kernels)
     model_configuration = SimpleNamespace(
         dropout_p=selected_profile.dropout,
@@ -84,7 +88,7 @@ def build_predecoder(
         num_filters=filters,
         kernel_size=kernels,
         input_channels=input_channels,
-        out_channels=HEAD_COUNT,
+        out_channels=output_channels,
     )
     boundary_count = rounds + 1
     configuration = SimpleNamespace(
