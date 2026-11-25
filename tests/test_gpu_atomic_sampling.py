@@ -16,6 +16,7 @@ from training_data.planar_488.atomic_model import output_slot_priors
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
 from training_data.planar_488.gpu_atomic_sampling import GpuAtomicSampler
+from training_data.planar_488.jobs.runtime import configure_precision
 from training_data.planar_488.learning import CheckpointFormat, load_checkpoint, save_checkpoint
 from training_data.planar_488.optimization import update_averaged_model
 
@@ -24,9 +25,21 @@ from training_data.planar_488.optimization import update_averaged_model
 class GpuAtomicSamplingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.previous_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+        cls.previous_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+        cls.previous_benchmark = torch.backends.cudnn.benchmark
+        cls.previous_deterministic = torch.backends.cudnn.deterministic
+        configure_precision(tf32=False)
         cls.cases = build_atomic_training_cases(3, 1, .01)
         cls.samplers = [GpuAtomicSampler(case) for case in cls.cases]
         cls.priors = output_slot_priors(cls.cases)
+
+    @classmethod
+    def tearDownClass(cls):
+        torch.backends.cuda.matmul.allow_tf32 = cls.previous_matmul_tf32
+        torch.backends.cudnn.allow_tf32 = cls.previous_cudnn_tf32
+        torch.backends.cudnn.benchmark = cls.previous_benchmark
+        torch.backends.cudnn.deterministic = cls.previous_deterministic
 
     def test_sampled_histories_and_selected_effects_match_CPU_in_all_memory_cases(self):
         for sampler in self.samplers:
