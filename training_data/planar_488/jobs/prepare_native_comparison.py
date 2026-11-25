@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+from training_data.paths import PACKAGE_ROOT
+from training_data.planar_488.dependencies import NVIDIA_SOURCE_DIRECTORY, NOAH_SOURCE_DIRECTORY
 from training_data.planar_488.jobs.native_configuration import CASES, CASE_SEED_SPACING
 from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
 from training_data.planar_488.jobs.native_configuration import native_checkpoint_format, record_native_configuration
@@ -24,6 +26,19 @@ from training_data.planar_488.native_setup_cache import NativeSetupCache
 from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS, native_execution
 from training_data.planar_488.comparison import read_prepared_case
 from training_data.reports import file_hash, recorded_attempt, source_tree_hash, write_report
+
+
+def preparation_source_hashes():
+    """Identify the executable source used to prepare every physical case."""
+    directories = {
+        "training_data": PACKAGE_ROOT,
+        "noah": NOAH_SOURCE_DIRECTORY,
+        "nvidia": NVIDIA_SOURCE_DIRECTORY,
+    }
+    fingerprints = {}
+    for name, directory in directories.items():
+        fingerprints[name] = source_tree_hash(directory)
+    return fingerprints
 
 
 def checkpoints_and_policies(training, phase, selection, steps, requested_policies=None):
@@ -231,7 +246,7 @@ def run(arguments):
         "selection_sha256": file_hash(arguments.selection) if selection is not None else None,
         "checkpoints": [{"name": entry["name"], "sha256": entry["sha256"]} for entry in entries],
         "policies_by_checkpoint": per_entry,
-        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[2]),
+        "source_sha256": preparation_source_hashes(),
     }
     report = {
         "comparison_schema": NATIVE_COMPARISON_SCHEMA,

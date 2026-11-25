@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
+from training_data.planar_488.jobs import prepare_native_comparison
 from training_data.planar_488.jobs.compare_native import record_native_choices
 from training_data.planar_488.jobs.prepare_native_comparison import checkpoints_and_policies, restore_preparation
 from training_data.planar_488.native_comparison import NATIVE_COMPARISON_SCHEMA
@@ -35,6 +37,46 @@ def selected_record():
 
 
 class NativeComparisonTests(unittest.TestCase):
+    def test_preparation_resume_rejects_changes_to_each_executable_source_tree(self):
+        for changed_source in ("training_data", "noah", "nvidia"):
+            with self.subTest(changed_source=changed_source):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    source_directories = {}
+                    for name in ("training_data", "noah", "nvidia"):
+                        source = root / name
+                        source.mkdir()
+                        (source / "builder.py").write_text("VALUE = 1\n")
+                        source_directories[name] = source
+                    patches = {
+                        "PACKAGE_ROOT": source_directories["training_data"],
+                        "NOAH_SOURCE_DIRECTORY": source_directories["noah"],
+                        "NVIDIA_SOURCE_DIRECTORY": source_directories["nvidia"],
+                    }
+                    with mock.patch.multiple(prepare_native_comparison, **patches):
+                        request = {
+                            "phase": "validation",
+                            "checkpoints": [{"name": "snapshot", "sha256": "weights"}],
+                            "source_sha256": prepare_native_comparison.preparation_source_hashes(),
+                        }
+                        report = {
+                            "status": "checkpointed", "preparation_request": request,
+                            "checkpoints": [{
+                                "name": "snapshot", "checkpoint_sha256": "weights", "validation": [],
+                            }],
+                        }
+                        path = root / "prepared.json"
+                        path.write_text(json.dumps(report))
+                        restored, completed = restore_preparation(path, request)
+                        self.assertEqual(restored, report)
+                        self.assertEqual(completed, 0)
+                        module = source_directories[changed_source] / "builder.py"
+                        module.write_text("VALUE = 2\n")
+                        changed_request = dict(request)
+                        changed_request["source_sha256"] = prepare_native_comparison.preparation_source_hashes()
+                        with self.assertRaisesRegex(ValueError, "request changed"):
+                            restore_preparation(path, changed_request)
+
     def test_preparation_resume_checks_request_and_complete_case_contents(self):
         request = {
             "phase": "validation", "shots_per_case": 3,

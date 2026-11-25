@@ -403,7 +403,9 @@ NATIVE_RESUME=1 sbatch scripts/compare_native.sbatch \
 
 Only run one writer for that output directory. Resume verifies saved content
 hashes and the original request, skips completed work, and publishes a selection
-only after every validation condition finishes. It retains the original global
+only after every validation condition finishes. Preparation fingerprints our
+package and the bundled Noah and NVIDIA source trees, so edits require a new
+comparison output. It retains the original global
 nonzero packing for the packed preset and physical batch positions for the
 ordinary preset. It never infers logical success from zero detectors. Direct
 phase commands accept `--resume` and `--seconds`; the launcher shares a
