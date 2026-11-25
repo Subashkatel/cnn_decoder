@@ -3,17 +3,69 @@
 import numpy as np
 
 from training_data.planar_488.noise_response import FaultEffects, NoiseResponseTable
-from training_data.planar_488.native_protocol import PROPAGATED_ROUND_SCHEMA
 
 
 ATOMIC_TARGET_SCHEMA = "planar_488_atomic_complete_effect_targets_v1"
+
+
+def packed_categorical_effects(response):
+    """XOR each allowed whole source outcome, reserving row zero for identity.
+
+    X/Z components describe propagation only. A sampled channel still chooses
+    one complete categorical outcome; its components are never sampled as
+    independent faults.
+    """
+    location_count = len(response.locations)
+    allowed = np.zeros((location_count, 16), dtype=bool)
+    for location_index, location in enumerate(response.locations):
+        allowed[location_index, location.nonidentity_codes] = True
+    locations, codes = np.nonzero(allowed)
+
+    component_lookup = np.full((location_count, 4), -1, dtype=np.int64)
+    component_logarithms = np.log2(response.component_masks)
+    bit_indices = component_logarithms.astype(np.int64)
+    component_indices = np.arange(len(bit_indices))
+    component_lookup[response.component_locations, bit_indices] = component_indices
+    component_effects = np.concatenate((response.detector_effects, response.logical_effects), axis=1)
+    packed_components = np.packbits(component_effects, axis=1, bitorder="little")
+    packed_width = packed_components.shape[1]
+    packed_outcomes = np.zeros((len(locations) + 1, packed_width), dtype=np.uint8)
+    for bit_index in range(4):
+        active = (codes & (1 << bit_index)) != 0
+        active_locations = locations[active]
+        component_indices = component_lookup[active_locations, bit_index]
+        if np.any(component_indices < 0):
+            raise ValueError("A physical source outcome uses an absent response component")
+        outcome_rows = np.flatnonzero(active)
+        outcome_rows += 1
+        packed_outcomes[outcome_rows] ^= packed_components[component_indices]
+    return locations, codes, packed_outcomes
+
+
+def unique_effect_rows(packed_outcomes):
+    """Sort complete byte rows in a stable order shared by labels and readout."""
+    packed_width = packed_outcomes.shape[1]
+    if packed_width == 0:
+        effects = np.zeros((1, 0), dtype=np.uint8)
+        representatives = np.zeros(1, dtype=np.int64)
+        outcome_to_class = np.zeros(len(packed_outcomes), dtype=np.int64)
+        return effects, representatives, outcome_to_class
+    row_type = np.dtype((np.void, packed_width))
+    # Opaque byte rows preserve bytewise order without one sort field per detector.
+    row_keys = packed_outcomes.view(row_type)
+    row_keys = row_keys.reshape(-1)
+    _, representatives, outcome_to_class = np.unique(
+        row_keys, return_index=True, return_inverse=True,
+    )
+    effects = packed_outcomes[representatives]
+    return effects, representatives, outcome_to_class
 
 
 class AtomicEffectTargets:
     """Map complete categorical outcomes to detector-and-logical effect classes.
 
     Class zero is the empty action. Outcomes with the same full effect share
-    one class, even if their native correction groups differ. Classes with
+    one class, even when they occur at different physical sources. Classes with
     identical detectors but different logical effects are not supervised.
 
     A true positive class has a witness that erases one whole actual source
@@ -22,65 +74,32 @@ class AtomicEffectTargets:
 
     schema = ATOMIC_TARGET_SCHEMA
 
-    def __init__(
-        self,
-        response: NoiseResponseTable,
-        outcome_head_groups: np.ndarray,
-        head_detectors: np.ndarray,
-        head_logical: np.ndarray,
-    ):
+    def __init__(self, response: NoiseResponseTable):
         self.response = response
-        self.detector_count = head_detectors.shape[1]
-        self.logical_count = head_logical.shape[1]
-        self.head_count = len(head_detectors)
-        location_count, outcome_count, group_width = outcome_head_groups.shape
-        if location_count != len(response.locations) or outcome_count != 16:
-            raise ValueError("Correction groups differ from the physical outcome lookup")
-        if location_count == 0:
-            raise ValueError("Atomic training targets require physical noise sources")
-
-        flat_groups = outcome_head_groups.reshape(-1, group_width)
-        groups, outcome_to_group = np.unique(flat_groups, axis=0, return_inverse=True)
-        combined_head_effects = np.concatenate((head_detectors, head_logical), axis=1)
-        packed_heads = np.packbits(combined_head_effects, axis=1, bitorder="little")
-        group_effects = np.zeros((len(groups), packed_heads.shape[1]), dtype=np.uint8)
-        for group_slot in range(group_width):
-            head_indices = groups[:, group_slot]
-            valid_groups = head_indices >= 0
-            valid_head_indices = head_indices[valid_groups]
-            group_effects[valid_groups] ^= packed_heads[valid_head_indices]
-
-        effects, class_to_group, group_to_class = np.unique(
-            group_effects, axis=0, return_index=True, return_inverse=True,
-        )
-        empty_effect = not np.any(effects[0])
-        empty_group = np.all(groups[class_to_group[0]] == -1)
-        if not empty_effect or not empty_group:
-            raise ValueError("Class zero must be represented by the empty native action")
-
+        self.detector_count = response.detector_effects.shape[1]
+        self.logical_count = response.logical_effects.shape[1]
+        locations, codes, packed_outcomes = packed_categorical_effects(response)
+        effects, representative_rows, outcome_to_class = unique_effect_rows(packed_outcomes)
         self.packed_effects = effects
-        self.class_head_groups = groups[class_to_group]
         self.class_count = len(effects)
         self.supervised_classes = self._unambiguous_classes()
-        outcome_class_indices = group_to_class[outcome_to_group]
-        self.outcome_classes = outcome_class_indices.reshape(location_count, outcome_count)
+        self.outcome_classes = np.zeros((len(response.locations), 16), dtype=np.int64)
+        self.outcome_classes[locations, codes] = outcome_to_class[1:]
         supervised_outcomes = self.supervised_classes[self.outcome_classes]
         self.outcome_classes[~supervised_outcomes] = 0
 
-    @classmethod
-    def from_native_case(cls, case):
-        """Use complete source groups before any combined spatial reduction."""
-        if case.schema != PROPAGATED_ROUND_SCHEMA:
-            raise ValueError("Atomic targets require complete propagated source groups")
-        return cls(
-            response=case.response,
-            outcome_head_groups=case.targets.factor_heads,
-            head_detectors=case.layout.detector_effects,
-            head_logical=case.layout.logical_effects,
-        )
+        physical_representatives = representative_rows - 1
+        self.representative_locations = np.full(self.class_count, -1, dtype=np.int64)
+        self.representative_codes = np.zeros(self.class_count, dtype=np.uint8)
+        nonempty_classes = physical_representatives >= 0
+        physical_rows = physical_representatives[nonempty_classes]
+        self.representative_locations[nonempty_classes] = locations[physical_rows]
+        self.representative_codes[nonempty_classes] = codes[physical_rows]
 
     def _unambiguous_classes(self):
         """Separate logical effects, including bits sharing a detector byte."""
+        if self.detector_count == 0:
+            return np.zeros(self.class_count, dtype=bool)
         detector_bytes = (self.detector_count + 7) // 8
         detector_keys = self.packed_effects[:, :detector_bytes].copy()
         remainder_bits = self.detector_count % 8
@@ -107,6 +126,34 @@ class AtomicEffectTargets:
             np.bitwise_xor.at(shot_values, active_classes, True)
         return values
 
+    def class_priors(self):
+        """Compute exact odd-parity prevalence under independent categorical channels.
+
+        Different branches of one physical channel are mutually exclusive.
+        Their probabilities must be added before combining independent
+        locations with the odd-parity formula.
+        """
+        location_count = len(self.response.locations)
+        allowed = np.zeros((location_count, 16), dtype=bool)
+        branch_probabilities = np.zeros(location_count, dtype=np.float64)
+        for location_index, location in enumerate(self.response.locations):
+            allowed[location_index, location.nonidentity_codes] = True
+            branch_count = len(location.nonidentity_codes)
+            branch_probabilities[location_index] = location.probability / branch_count
+        locations, codes = np.nonzero(allowed)
+        classes = self.outcome_classes[locations, codes]
+        location_class_keys = locations * self.class_count + classes
+        unique_keys, branch_to_key = np.unique(location_class_keys, return_inverse=True)
+        probabilities = branch_probabilities[locations]
+        per_channel_probability = np.bincount(branch_to_key, weights=probabilities)
+        unique_classes = unique_keys % self.class_count
+        parity_products = np.ones(self.class_count, dtype=np.float64)
+        parity_factors = 1 - 2 * per_channel_probability
+        np.multiply.at(parity_products, unique_classes, parity_factors)
+        priors = (1 - parity_products) / 2
+        priors[0] = 0
+        return priors
+
     def correction_effect(self, selected_classes):
         """XOR complete selected actions into detector and logical changes."""
         selected = self._validate_class_values(selected_classes)
@@ -124,18 +171,6 @@ class AtomicEffectTargets:
         detector_effects = effects[:, :self.detector_count]
         logical_effects = effects[:, self.detector_count:]
         return FaultEffects(detectors=detector_effects, logical=logical_effects)
-
-    def expand_native_heads(self, selected_classes):
-        """Expand every class into its whole original native correction group."""
-        selected = self._validate_class_values(selected_classes)
-        heads = np.zeros((len(selected), self.head_count), dtype=bool)
-        for shot_index, selected_values in enumerate(selected):
-            groups = self.class_head_groups[selected_values]
-            flat_heads = groups.ravel()
-            valid_heads = flat_heads[flat_heads >= 0]
-            shot_heads = heads[shot_index]
-            np.bitwise_xor.at(shot_heads, valid_heads, True)
-        return heads
 
     def erase_true_classes(self, source_codes, selected_classes):
         """Witness a true class subset by erasing complete actual source outcomes."""

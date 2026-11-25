@@ -20,7 +20,7 @@ def selected_source_histories(case):
     codes[4, locations[0]] = outcomes[0]
     codes[4, locations[-1]] = outcomes[-1]
 
-    detector_channels = case.native_case.layout.detector_positions[:, 0]
+    detector_channels = case.input_layout.detector_positions[:, 0]
     flag_detectors = detector_channels == InputChannel.FLAG_EVENT
     packed = case.targets.packed_effects
     effects = np.unpackbits(packed, axis=1, count=case.targets.detector_count, bitorder="little")
@@ -66,7 +66,7 @@ class AtomicSamplingTests(unittest.TestCase):
                 detectors, logical = sampler.sample(1, separate_observables=True)
                 np.testing.assert_array_equal(batch.detectors[shot_index], detectors[0])
                 np.testing.assert_array_equal(batch.logical[shot_index], logical[0])
-            positions = case.native_case.layout.detector_positions
+            positions = case.input_layout.detector_positions
             channels, times, rows, columns = positions.T
             observed = batch.inputs[:, channels, times, rows, columns]
             np.testing.assert_array_equal(observed, batch.detectors)

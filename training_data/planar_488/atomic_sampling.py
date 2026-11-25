@@ -9,7 +9,9 @@ from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_layout import AtomicEmbedding, GeometryRegistry
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA, AtomicEffectTargets
 from training_data.planar_488.categorical_noise import sample_noise_codes
-from training_data.planar_488.native_sampling import NativeTrainingCase, build_native_training_case
+from training_data.planar_488.generator import TrainingCase, build_training_case
+from training_data.planar_488.native_corrections import NativeCorrectionLayout
+from training_data.planar_488.noise_response import NoiseResponseTable, compile_noise_responses
 
 
 MEMORY_CASES = (("X", 0), ("X", 1), ("Z", 0), ("Z", 1))
@@ -38,7 +40,9 @@ class AtomicTrainingBatch:
 class AtomicTrainingCase:
     """Own the class representation while reusing the complete native physics."""
 
-    native_case: NativeTrainingCase
+    physical_case: TrainingCase
+    response: NoiseResponseTable
+    input_layout: NativeCorrectionLayout
     targets: AtomicEffectTargets
     layout: AtomicEmbedding
     valid_class_indices: np.ndarray
@@ -47,22 +51,14 @@ class AtomicTrainingCase:
     embedding: ClassVar[str] = ATOMIC_EMBEDDING
 
     @property
-    def physical_case(self):
-        return self.native_case.physical_case
-
-    @property
-    def response(self):
-        return self.native_case.response
-
-    @property
     def marker_positions(self):
         return self.layout.marker_positions[self.valid_class_indices]
 
     def encode_codes(self, source_codes):
-        """Encode supplied complete faults without invoking native four-head labels."""
+        """Encode supplied complete faults into detector inputs and class labels."""
         codes = self.response.validate_codes(source_codes)
         physical = self.response.evaluate_codes(codes)
-        inputs = self.native_case.layout.encode_inputs(physical.detectors)
+        inputs = self.input_layout.encode_inputs(physical.detectors)
         all_class_values = self.targets.class_values(codes)
         labels = all_class_values[:, self.valid_class_indices]
         return AtomicTrainingBatch(
@@ -99,33 +95,32 @@ class AtomicTrainingCase:
         return self.targets.erase_true_classes(source_codes, full)
 
 
-def build_atomic_training_cases(distance, rounds, probability, *, native_setup=None):
-    """Build all four memory cases from bundled source or a prepared native cache.
+def build_atomic_training_cases(distance, rounds, probability):
+    """Build all four memory cases directly from bundled source and Stim responses.
 
     CPU setup compiles physical responses and complete source correction
-    groups. Missing setup should be prepared before reserving a training GPU.
+    classes. Missing setup should be prepared before reserving a training GPU.
     Every returned case uses the same output channel count, with its own
     valid class positions. Physical noise and all native flag inputs remain.
     """
-    build_native = build_native_training_case
-    if native_setup is not None:
-        build_native = native_setup.build_case
     registry = GeometryRegistry()
     cases = []
     for basis, phase in MEMORY_CASES:
-        native = build_native(
-            distance, rounds, basis, phase, probability,
-            target_protocol="propagated_round_prototype",
-        )
-        targets = AtomicEffectTargets.from_native_case(native)
+        physical = build_training_case(distance, rounds, basis, phase, probability)
+        response = compile_noise_responses(physical.circuit)
+        # Reuse the native input channels; atomic output markers are built separately.
+        input_layout = NativeCorrectionLayout(physical)
+        targets = AtomicEffectTargets(response)
         context = {"basis": basis, "start_phase": phase}
         layout = AtomicEmbedding(
-            targets, native.layout.detector_positions, native.layout.base_inputs,
+            targets, input_layout.detector_positions, input_layout.base_inputs,
             registry, context, radius=6,
         )
         valid_classes = np.flatnonzero(layout.eligible)
         case = AtomicTrainingCase(
-            native_case=native,
+            physical_case=physical,
+            response=response,
+            input_layout=input_layout,
             targets=targets,
             layout=layout,
             valid_class_indices=valid_classes,

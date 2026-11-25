@@ -18,6 +18,11 @@ Noah's native circuits and the same nine detector/geometry inputs. Our class
 labels and output layout are a separate adaptation of NVIDIA's configurable
 CNN, rather than its original four-head training targets.
 
+Stim supplies each physical channel outcome's detector and logical-observable
+changes through [`noise_response.py`](noise_response.py). Outcomes with equal
+complete effects share a class. The class compiler uses those physical
+responses directly, so the atomic path needs no round-local target compiler.
+
 For a small CPU example, run this from the repository root:
 
 ```python
