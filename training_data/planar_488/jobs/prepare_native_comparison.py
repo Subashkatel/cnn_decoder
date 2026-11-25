@@ -37,7 +37,8 @@ def preparation_source_hashes():
     }
     fingerprints = {}
     for name, directory in directories.items():
-        fingerprints[name] = source_tree_hash(directory)
+        source_fingerprint = source_tree_hash(directory)
+        fingerprints[name] = source_fingerprint
     return fingerprints
 
 

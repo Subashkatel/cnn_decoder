@@ -46,7 +46,8 @@ class NativeComparisonTests(unittest.TestCase):
                     for name in ("training_data", "noah", "nvidia"):
                         source = root / name
                         source.mkdir()
-                        (source / "builder.py").write_text("VALUE = 1\n")
+                        source_module = source / "builder.py"
+                        source_module.write_text("VALUE = 1\n")
                         source_directories[name] = source
                     patches = {
                         "PACKAGE_ROOT": source_directories["training_data"],
@@ -54,10 +55,11 @@ class NativeComparisonTests(unittest.TestCase):
                         "NVIDIA_SOURCE_DIRECTORY": source_directories["nvidia"],
                     }
                     with mock.patch.multiple(prepare_native_comparison, **patches):
+                        source_hashes = prepare_native_comparison.preparation_source_hashes()
                         request = {
                             "phase": "validation",
                             "checkpoints": [{"name": "snapshot", "sha256": "weights"}],
-                            "source_sha256": prepare_native_comparison.preparation_source_hashes(),
+                            "source_sha256": source_hashes,
                         }
                         report = {
                             "status": "checkpointed", "preparation_request": request,
@@ -66,14 +68,16 @@ class NativeComparisonTests(unittest.TestCase):
                             }],
                         }
                         path = root / "prepared.json"
-                        path.write_text(json.dumps(report))
+                        serialized_report = json.dumps(report)
+                        path.write_text(serialized_report)
                         restored, completed = restore_preparation(path, request)
                         self.assertEqual(restored, report)
                         self.assertEqual(completed, 0)
                         module = source_directories[changed_source] / "builder.py"
                         module.write_text("VALUE = 2\n")
                         changed_request = dict(request)
-                        changed_request["source_sha256"] = prepare_native_comparison.preparation_source_hashes()
+                        changed_hashes = prepare_native_comparison.preparation_source_hashes()
+                        changed_request["source_sha256"] = changed_hashes
                         with self.assertRaisesRegex(ValueError, "request changed"):
                             restore_preparation(path, changed_request)
 
