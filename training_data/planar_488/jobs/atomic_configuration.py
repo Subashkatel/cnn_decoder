@@ -1,6 +1,6 @@
 """Recorded whole-effect training settings and independent sample streams."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
@@ -23,7 +23,8 @@ def _seed_layout(seed_base):
 class AtomicTrainingConfiguration:
     """Train one shared nine-input CNN over both bases and both starting phases.
 
-    This recipe starts with fresh weights. Model outputs are determined by
+    New runs use fresh weights or an explicitly recorded atomic checkpoint.
+    Model outputs are determined by
     physical fault classes, rather than a user-supplied number of channels.
     The probability here controls training and fixed loss validation only.
     Logical decoding policies need separate selection and final histories.
@@ -45,6 +46,7 @@ class AtomicTrainingConfiguration:
     tf32: bool = True
     loss_validation_shots: int = 64
     seed_base: int = 202611250000
+    initial_checkpoint_sha256: str | None = None
 
     def __post_init__(self):
         validate_optimizer_options(self)
@@ -59,8 +61,21 @@ class AtomicTrainingConfiguration:
             raise ValueError("Training probability must be in (0, .2] for SI1000")
         if self.probability != self.training_probability:
             raise ValueError("Loss validation uses the training noise probability")
+        if self.initial_checkpoint_sha256 is not None:
+            digest = self.initial_checkpoint_sha256
+            hexadecimal = set("0123456789abcdef")
+            if len(digest) != 64 or not set(digest) <= hexadecimal:
+                raise ValueError("Initial checkpoint identity must be a SHA256 digest")
 
     def sample_seed(self, stream, *, case_index=0, offset=0):
         """Use a global step for training and a case/chunk index for evaluation."""
         layout = _seed_layout(self.seed_base)
         return layout.sample_seed(stream, case_index=case_index, offset=offset)
+
+
+def record_atomic_configuration(configuration):
+    """Preserve exact resume of fresh runs written before optional initialization."""
+    recorded = asdict(configuration)
+    if configuration.initial_checkpoint_sha256 is None:
+        del recorded["initial_checkpoint_sha256"]
+    return recorded

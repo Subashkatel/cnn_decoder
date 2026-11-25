@@ -2,7 +2,7 @@
 
 import argparse
 import copy
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
@@ -12,12 +12,14 @@ import torch
 
 from training_data.budget import RunBudget
 from training_data.planar_488.atomic_identity import case_fingerprints
+from training_data.planar_488.atomic_initialization import initialize_atomic_weights
 from training_data.planar_488.atomic_model import atomic_binary_loss, build_atomic_predecoder
 from training_data.planar_488.atomic_model import output_slot_priors
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.gpu_atomic_sampling import GpuAtomicSampler
 from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
 from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
+from training_data.planar_488.jobs.atomic_configuration import record_atomic_configuration
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record
 from training_data.planar_488.jobs.runtime import require_cuda_allocation
 from training_data.planar_488.learning import load_checkpoint, read_checkpoint, require_finite
@@ -43,15 +45,20 @@ class AtomicTrainingSession:
     completed_steps: int
 
 
-def prepare_session(configuration, output, device, resume=None):
+def prepare_session(configuration, output, device, resume=None, *, initialize_from=None):
     """Compile physics once, initialize fresh weights or restore a strict checkpoint."""
     if resume is None and output.exists():
         raise FileExistsError(output)
+    if resume is not None and initialize_from is not None:
+        raise ValueError("Resume and weight initialization are separate operations")
+    needs_initial_weights = resume is None and configuration.initial_checkpoint_sha256 is not None
+    if needs_initial_weights != (initialize_from is not None):
+        raise ValueError("A new initialized run must provide its recorded initial checkpoint")
     started = time.monotonic()
     cases = build_atomic_training_cases(
         configuration.distance, configuration.rounds, configuration.training_probability,
     )
-    recorded = asdict(configuration)
+    recorded = record_atomic_configuration(configuration)
     recorded["atomic_cases"] = case_fingerprints(cases)
     priors = output_slot_priors(cases)
     samplers = [GpuAtomicSampler(case, device) for case in cases]
@@ -64,6 +71,11 @@ def prepare_session(configuration, output, device, resume=None):
     model = build_atomic_predecoder(
         configuration.distance, configuration.rounds, cases[0].output_slots, priors,
     )
+    initialization = {"mode": "fresh random features and exact physical output priors"}
+    if initialize_from is not None:
+        initialization = initialize_atomic_weights(
+            model, initialize_from, configuration.initial_checkpoint_sha256, recorded["atomic_cases"],
+        )
     model = model.to(device)
     averaged = copy.deepcopy(model).requires_grad_(False)
     optimizer = build_optimizer(model, configuration)
@@ -74,7 +86,7 @@ def prepare_session(configuration, output, device, resume=None):
             "status": "initializing", "configuration": recorded,
             "training_schema": ATOMIC_CHECKPOINT_FORMAT.training_schema,
             "embedding": ATOMIC_CHECKPOINT_FORMAT.embedding,
-            "initialization": "fresh random feature weights and exact physical output priors",
+            "initialization": initialization,
             "history": [], "completed_steps": 0, "training_histories": 0,
             "head_priors": priors.tolist(),
         }
@@ -191,6 +203,7 @@ def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--initialize-from", type=Path)
     parser.add_argument("--distance", type=int, default=7)
     parser.add_argument("--rounds", type=int)
     parser.add_argument("--probability", type=float, default=.003)
@@ -212,6 +225,8 @@ def parse_arguments(arguments=None):
     """Resume inherits saved settings; explicit conflicting options fail strict loading."""
     parser = argument_parser()
     preliminary = parser.parse_args(arguments)
+    if preliminary.resume is not None and preliminary.initialize_from is not None:
+        parser.error("Use --resume to continue or --initialize-from to start a new run")
     if preliminary.resume is not None:
         saved = read_checkpoint(
             preliminary.resume, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT,
@@ -231,6 +246,8 @@ def parse_arguments(arguments=None):
         if hasattr(parsed, name):
             settings[name] = getattr(parsed, name)
     settings["training_probability"] = parsed.probability
+    if parsed.initialize_from is not None:
+        settings["initial_checkpoint_sha256"] = file_hash(parsed.initialize_from)
     configuration = AtomicTrainingConfiguration(**settings)
     return parsed, configuration
 
@@ -240,7 +257,10 @@ def main():
     device = require_cuda_allocation()
     configure_precision(tf32=configuration.tf32)
     budget = RunBudget(arguments.seconds)
-    session = prepare_session(configuration, arguments.output, device, arguments.resume)
+    session = prepare_session(
+        configuration, arguments.output, device, arguments.resume,
+        initialize_from=arguments.initialize_from,
+    )
     report_path = session.output / "report.json"
     with recorded_attempt(report_path, session.report), budget.handle_signals():
         exit_code = run_training(
