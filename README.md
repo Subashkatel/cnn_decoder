@@ -61,19 +61,27 @@ implementations use one CPU. GPU training on Della runs only inside Slurm.
 ## Generate data
 
 ```bash
-python -m training_data native-training \
-    --distance 3 --rounds 3 --shots 32 \
-    --output .runtime/examples/planar_488_native
+python -m training_data atomic-training \
+    --distance 3 --rounds 1 --shots 32 \
+    --output .runtime/examples/planar_488_atomic
 ```
 
-The native export contains nine-input tensors, correction targets, masks,
-physical source codes, detectors, logical labels, and the full correction map.
-It saves an NPZ, the physical Stim circuit, and JSON metadata with hashes.
-Use `--target-protocol propagated_round_prototype` to inspect the experimental
-complete-source targets. These CPU tensors use the same conventions as CUDA
-training; NumPy and CUDA sampling have separate random streams.
-Generated files remain local and are ignored. Use
-`python -m training_data native-training --help` for the available options.
+This exports the atomic trainer's nine input channels and complete-class labels,
+along with physical source outcomes, detector and logical truth, class markers,
+and the full correction dictionary. Labels have axes `(shot, valid class)`.
+Each label column identifies one dense CNN output through its saved marker.
+The NPZ, physical Stim circuit and JSON metadata include hashes and a checked
+teacher residual. Read the [class data guide](training_data/planar_488/README.md#complete-fault-class-data)
+for the mapping and logical-frame convention.
+
+This CPU reference export is for inspecting data. GPU training generates fresh
+batches and does not read this NPZ. NumPy and CUDA use separate random streams.
+Keep larger exports inside a compute allocation. Generated files remain local
+and are ignored. Use `python -m training_data atomic-training --help` for options.
+
+`native-training` exports the separate four-head native format. Use it with the
+native trainer, rather than the atomic class trainer. `noah-training` exports
+the older six-input format.
 
 ## Code and tests
 
