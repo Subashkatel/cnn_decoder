@@ -5,7 +5,7 @@ import math
 
 import torch
 
-from training_data.planar_488.atomic_identity import case_fingerprints
+from training_data.planar_488.atomic_identity import case_fingerprints, require_same_case_meanings
 from training_data.planar_488.atomic_model import build_atomic_predecoder, output_slot_priors
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.gpu_atomic_actions import GpuAtomicActionMap
@@ -30,6 +30,31 @@ class AtomicPrediction:
     selected_classes: torch.Tensor
 
 
+@torch.no_grad()
+def atomic_class_probabilities(model, action_map, detectors):
+    """Encode observed detectors and gather probabilities from an inference model."""
+    observed = torch.as_tensor(detectors, device=action_map.device)
+    inputs = action_map.encode_inputs(observed)
+    dense_logits = model(inputs)
+    valid_logits = action_map.read_logits(dense_logits)
+    require_finite(valid_logits, "atomic inference logits")
+    probabilities = torch.sigmoid(valid_logits.float())
+    return observed.bool(), probabilities
+
+
+@torch.no_grad()
+def apply_atomic_threshold(action_map, observed, probabilities, threshold):
+    """Apply one fixed policy without measured logical truth or source outcomes."""
+    if not math.isfinite(threshold) or not 0 < threshold <= 1:
+        raise ValueError("Select a finite probability threshold in (0, 1]")
+    selected = probabilities > threshold
+    detector_change, logical_change = action_map.correction_effect(selected)
+    residual = observed ^ detector_change
+    return AtomicPrediction(
+        residual_detectors=residual, logical_correction=logical_change, selected_classes=selected,
+    )
+
+
 class AtomicPredecoder:
     """Run one shared CNN with a case-specific, complete native detector/action map."""
 
@@ -43,17 +68,25 @@ class AtomicPredecoder:
             self.actions[identity] = GpuAtomicActionMap(case, self.device)
 
     @classmethod
-    def from_checkpoint(cls, checkpoint, device="cuda:0"):
-        """Rebuild known physics and reject changed class meanings before inference."""
+    def from_checkpoint(cls, checkpoint, device="cuda:0", *, cases=None):
+        """Load known physics or reuse compatible cases with another noise probability.
+
+        Supplied cases avoid repeated compilation when several models decode
+        the same physical cohort. All detector and correction meanings must
+        agree with the checkpoint, even when the noise probability differs.
+        """
         saved = read_checkpoint(checkpoint, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT)
         settings = dict(saved["configuration"])
         expected_cases = settings.pop("atomic_cases")
         configuration = AtomicTrainingConfiguration(**settings)
-        cases = build_atomic_training_cases(
-            configuration.distance, configuration.rounds, configuration.training_probability,
-        )
-        if case_fingerprints(cases) != expected_cases:
-            raise ValueError("Checkpoint physical responses or atomic class markers changed")
+        if cases is None:
+            cases = build_atomic_training_cases(
+                configuration.distance, configuration.rounds, configuration.training_probability,
+            )
+            if case_fingerprints(cases) != expected_cases:
+                raise ValueError("Checkpoint physical responses or atomic class markers changed")
+        else:
+            require_same_case_meanings(expected_cases, case_fingerprints(cases))
         priors = output_slot_priors(cases)
         model = build_atomic_predecoder(
             configuration.distance, configuration.rounds, cases[0].output_slots, priors,
@@ -70,21 +103,9 @@ class AtomicPredecoder:
         does not select a threshold or certify a model's logical accuracy.
         A threshold of one explicitly abstains from every neural correction.
         """
-        if not math.isfinite(threshold) or not 0 < threshold <= 1:
-            raise ValueError("Select a finite probability threshold in (0, 1]")
         identity = (basis, start_phase)
         if identity not in self.actions:
             raise ValueError("Unknown memory basis or starting phase")
         action_map = self.actions[identity]
-        observed = torch.as_tensor(detectors, device=self.device)
-        inputs = action_map.encode_inputs(observed)
-        dense_logits = self.model(inputs)
-        valid_logits = action_map.read_logits(dense_logits)
-        require_finite(valid_logits, "atomic inference logits")
-        probabilities = torch.sigmoid(valid_logits.float())
-        selected = probabilities > threshold
-        detector_change, logical_change = action_map.correction_effect(selected)
-        residual = observed.bool() ^ detector_change
-        return AtomicPrediction(
-            residual_detectors=residual, logical_correction=logical_change, selected_classes=selected,
-        )
+        observed, probabilities = atomic_class_probabilities(self.model, action_map, detectors)
+        return apply_atomic_threshold(action_map, observed, probabilities, threshold)

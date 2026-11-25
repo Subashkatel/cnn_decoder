@@ -3,6 +3,19 @@
 from training_data.planar_488.native_setup_cache import array_fingerprint
 
 
+def require_same_case_meanings(source_cases, requested_cases):
+    """Allow noise changes only when every detector and correction meaning agrees."""
+    if source_cases is None or len(source_cases) != len(requested_cases):
+        raise ValueError("A complete atomic case identity is required")
+    for source, requested in zip(source_cases, requested_cases, strict=True):
+        source_meanings = dict(source)
+        requested_meanings = dict(requested)
+        source_meanings.pop("circuit_sha256")
+        requested_meanings.pop("circuit_sha256")
+        if source_meanings != requested_meanings:
+            raise ValueError("Different physical effects or atomic class meanings")
+
+
 def case_fingerprints(cases):
     """Identify semantic arrays independently of archive bytes or checkout paths."""
     records = []

@@ -10,6 +10,7 @@ import torch
 
 from tests.test_atomic_sampling import selected_source_histories
 from training_data.planar_488.atomic_inference import AtomicPredecoder
+from training_data.planar_488.atomic_identity import case_fingerprints
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_model import atomic_binary_loss, build_atomic_predecoder
 from training_data.planar_488.atomic_model import output_slot_priors
@@ -17,6 +18,9 @@ from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
 from training_data.planar_488.gpu_atomic_sampling import GpuAtomicSampler
 from training_data.planar_488.jobs.runtime import configure_precision
+from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
+from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
+from training_data.planar_488.jobs.atomic_configuration import record_atomic_configuration
 from training_data.planar_488.learning import CheckpointFormat, load_checkpoint, save_checkpoint
 from training_data.planar_488.optimization import update_averaged_model
 
@@ -116,6 +120,33 @@ class GpuAtomicSamplingTests(unittest.TestCase):
             )
             torch.testing.assert_close(abstention.residual_detectors, batch.detectors, rtol=0, atol=0)
             self.assertFalse(abstention.logical_correction.any().item())
+
+    def test_shared_cases_allow_another_noise_probability_with_exact_saved_weights(self):
+        configuration = AtomicTrainingConfiguration(
+            distance=3, rounds=1, probability=.01, training_probability=.01,
+            optimizer="adamw", learning_rate=.001, weight_decay=.01, tf32=False,
+        )
+        recorded = record_atomic_configuration(configuration)
+        recorded["atomic_cases"] = case_fingerprints(self.cases)
+        model = build_atomic_predecoder(3, 1, self.cases[0].output_slots, self.priors)
+        model = model.to(self.samplers[0].device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=.001, weight_decay=.01)
+        target_cases = build_atomic_training_cases(3, 1, .003)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.pt"
+            save_checkpoint(path, model, optimizer, 0, recorded,
+                            inference_model=model, checkpoint_format=ATOMIC_CHECKPOINT_FORMAT)
+            restored = AtomicPredecoder.from_checkpoint(path, self.samplers[0].device, cases=target_cases)
+            for name, expected in model.state_dict().items():
+                torch.testing.assert_close(restored.model.state_dict()[name], expected, rtol=0, atol=0)
+            for identity, action in restored.actions.items():
+                observed = torch.zeros((3, action.detector_count), dtype=torch.bool, device=restored.device)
+                observed[1, -1] = True
+                prediction = restored.predict_batch(
+                    observed, basis=identity[0], start_phase=identity[1], threshold=1.,
+                )
+                torch.testing.assert_close(prediction.residual_detectors, observed, rtol=0, atol=0)
+                self.assertFalse(prediction.logical_correction.any().item())
 
     def test_dropout_optimizer_EMA_and_sampling_resume_exactly(self):
         torch.manual_seed(891402608)

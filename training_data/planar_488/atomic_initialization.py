@@ -1,5 +1,6 @@
 """Initialize learned atomic weights only when their detector/action meanings agree."""
 
+from training_data.planar_488.atomic_identity import require_same_case_meanings
 from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
 from training_data.planar_488.learning import read_checkpoint
 from training_data.reports import file_hash
@@ -18,15 +19,7 @@ def initialize_atomic_weights(model, checkpoint_path, expected_sha256, requested
         checkpoint_path, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT,
     )
     source_cases = saved["configuration"].get("atomic_cases")
-    if source_cases is None or len(source_cases) != len(requested_cases):
-        raise ValueError("Initialization requires a complete atomic case identity")
-    for source, requested in zip(source_cases, requested_cases, strict=True):
-        source_meanings = dict(source)
-        requested_meanings = dict(requested)
-        source_meanings.pop("circuit_sha256")
-        requested_meanings.pop("circuit_sha256")
-        if source_meanings != requested_meanings:
-            raise ValueError("Initial checkpoint has different physical effects or atomic class meanings")
+    require_same_case_meanings(source_cases, requested_cases)
     weights = saved.get("inference_model", saved["model"])
     model.load_state_dict(weights)
     return {
