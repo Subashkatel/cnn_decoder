@@ -10,6 +10,52 @@ their `trajectory` protocol; a checkpoint cannot cross label versions.
 Older v2 checkpoints and tensors are incompatible and are rejected when loading.
 This is an adaptation, not a reproduction of NVIDIA's complete training recipe.
 
+## Complete-fault class data
+
+The atomic data path gives one label to a complete physical fault effect.
+This keeps the correlated components of that correction together. It uses
+Noah's native circuits and the same nine detector/geometry inputs. Our class
+labels and output layout are a separate adaptation of NVIDIA's configurable
+CNN, rather than its original four-head training targets.
+
+For a small CPU example, run this from the repository root:
+
+```python
+from training_data.planar_488.atomic_sampling import build_atomic_training_cases
+
+cases = build_atomic_training_cases(distance=3, rounds=1, probability=0.003)
+case = cases[0]
+batch = case.sample(shots=16, seed=1)
+inputs = batch.inputs
+labels = batch.labels
+correction = case.correction_effect(labels)
+residual_detectors = batch.detectors ^ correction.detectors
+remaining_logical = batch.logical ^ correction.logical
+```
+
+The builder reads bundled source and compiles its physical responses. It needs
+no saved datasets or checkpoints. The four cases are X/phase-0, X/phase-1,
+Z/phase-0 and Z/phase-1. They share an output channel count and retain every
+native flag detector. Larger setups should be prepared on an allocated CPU
+before GPU training.
+
+Inputs have axes `(shot, input_channel, time, row, column)`. Labels have axes
+`(shot, valid_class)`. Label column `j` belongs to
+`case.valid_class_indices[j]`; its dense CNN output location is
+`case.marker_positions[j]`, with coordinates `(channel, time, row, column)`.
+The decoder must gather those locations before computing the training loss.
+The packed class table retains both detector changes and logical-frame changes.
+Logical truth and source codes are for training and evaluation, not inference.
+
+[`atomic_targets.py`](atomic_targets.py) owns whole-effect classes and their
+correction map. [`atomic_layout.py`](atomic_layout.py) owns local marker placement
+and checks slot consistency across the four cases.
+[`atomic_sampling.py`](atomic_sampling.py) combines them with the native physics.
+Unsupervised or out-of-field faults remain in the physical inputs for cleanup.
+A true class subset can erase whole actual source outcomes; false neural
+predictions have no such guarantee. Check final logical outcomes after cleanup,
+as well as runtime, when selecting a trained model.
+
 `--probability` and `--training-probability` use Noah's SI1000 parameter `p`,
 the depolarizing probability after a CZ gate. Reset flips occur with probability
 `2p`, premeasurement flips with `5p`, and single-qubit Clifford and ordinary idle

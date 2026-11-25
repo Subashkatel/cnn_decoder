@@ -1,0 +1,145 @@
+"""Combine Noah's physical circuits with whole-effect class labels and local outputs."""
+
+from dataclasses import dataclass, replace
+from typing import ClassVar
+
+import numpy as np
+
+from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
+from training_data.planar_488.atomic_layout import AtomicEmbedding, GeometryRegistry
+from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA, AtomicEffectTargets
+from training_data.planar_488.categorical_noise import sample_noise_codes
+from training_data.planar_488.native_sampling import NativeTrainingCase, build_native_training_case
+
+
+MEMORY_CASES = (("X", 0), ("X", 1), ("Z", 0), ("Z", 1))
+
+
+@dataclass(frozen=True)
+class AtomicTrainingBatch:
+    """Nine input channels and labels ordered by the case's valid class indices.
+
+    Labels have axes (shot, valid class), rather than a dense image. The
+    model's dense outputs must be read at this case's class marker positions.
+    Source codes and logical truth are training and evaluation information.
+    They are not inputs to neural inference.
+    """
+
+    inputs: np.ndarray
+    labels: np.ndarray
+    source_codes: np.ndarray
+    detectors: np.ndarray
+    logical: np.ndarray
+    schema: ClassVar[str] = ATOMIC_TARGET_SCHEMA
+    embedding: ClassVar[str] = ATOMIC_EMBEDDING
+
+
+@dataclass(frozen=True)
+class AtomicTrainingCase:
+    """Own the class representation while reusing the complete native physics."""
+
+    native_case: NativeTrainingCase
+    targets: AtomicEffectTargets
+    layout: AtomicEmbedding
+    valid_class_indices: np.ndarray
+    output_slots: int
+    schema: ClassVar[str] = ATOMIC_TARGET_SCHEMA
+    embedding: ClassVar[str] = ATOMIC_EMBEDDING
+
+    @property
+    def physical_case(self):
+        return self.native_case.physical_case
+
+    @property
+    def response(self):
+        return self.native_case.response
+
+    @property
+    def marker_positions(self):
+        return self.layout.marker_positions[self.valid_class_indices]
+
+    def encode_codes(self, source_codes):
+        """Encode supplied complete faults without invoking native four-head labels."""
+        codes = self.response.validate_codes(source_codes)
+        physical = self.response.evaluate_codes(codes)
+        inputs = self.native_case.layout.encode_inputs(physical.detectors)
+        all_class_values = self.targets.class_values(codes)
+        labels = all_class_values[:, self.valid_class_indices]
+        return AtomicTrainingBatch(
+            inputs=inputs,
+            labels=labels,
+            source_codes=codes.copy(),
+            detectors=physical.detectors,
+            logical=physical.logical,
+        )
+
+    def sample(self, *, shots: int, seed: int):
+        """Draw categorical source outcomes with the NumPy reference sampler."""
+        codes = sample_noise_codes(self.response.locations, shots=shots, seed=seed)
+        return self.encode_codes(codes)
+
+    def _full_class_values(self, selected_classes):
+        selected = np.asarray(selected_classes)
+        if selected.ndim != 2 or selected.shape[1] != len(self.valid_class_indices):
+            raise ValueError("Select classes with axes (shot, valid class)")
+        if selected.dtype != bool:
+            raise ValueError("Atomic class selections must be Boolean")
+        full = np.zeros((len(selected), self.targets.class_count), dtype=bool)
+        full[:, self.valid_class_indices] = selected
+        return full
+
+    def correction_effect(self, selected_classes):
+        """Apply arbitrary predictions using their complete detector and logical effects."""
+        full = self._full_class_values(selected_classes)
+        return self.targets.correction_effect(full)
+
+    def erase_true_classes(self, source_codes, selected_classes):
+        """Check known labels by removing whole actual source outcomes."""
+        full = self._full_class_values(selected_classes)
+        return self.targets.erase_true_classes(source_codes, full)
+
+
+def build_atomic_training_cases(distance, rounds, probability, *, native_setup=None):
+    """Build all four memory cases from bundled source or a prepared native cache.
+
+    CPU setup compiles physical responses and complete source correction
+    groups. Missing setup should be prepared before reserving a training GPU.
+    Every returned case uses the same output channel count, with its own
+    valid class positions. Physical noise and all native flag inputs remain.
+    """
+    build_native = build_native_training_case
+    if native_setup is not None:
+        build_native = native_setup.build_case
+    registry = GeometryRegistry()
+    cases = []
+    for basis, phase in MEMORY_CASES:
+        native = build_native(
+            distance, rounds, basis, phase, probability,
+            target_protocol="propagated_round_prototype",
+        )
+        targets = AtomicEffectTargets.from_native_case(native)
+        context = {"basis": basis, "start_phase": phase}
+        layout = AtomicEmbedding(
+            targets, native.layout.detector_positions, native.layout.base_inputs,
+            registry, context, radius=6,
+        )
+        valid_classes = np.flatnonzero(layout.eligible)
+        case = AtomicTrainingCase(
+            native_case=native,
+            targets=targets,
+            layout=layout,
+            valid_class_indices=valid_classes,
+            output_slots=layout.slot_count,
+        )
+        cases.append(case)
+    if registry.conflicting_keys:
+        conflict_count = len(registry.conflicting_keys)
+        raise ValueError(f"Atomic local geometry has {conflict_count} conflicting output-slot meanings")
+    common_output_slots = max(case.output_slots for case in cases)
+    if common_output_slots == 0:
+        raise ValueError("The physical setup has no eligible local correction classes")
+    shared_cases = []
+    for case in cases:
+        shared_case = replace(case, output_slots=common_output_slots)
+        shared_cases.append(shared_case)
+    return shared_cases
