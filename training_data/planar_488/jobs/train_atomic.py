@@ -212,7 +212,10 @@ def argument_parser():
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--warmup-steps", type=int, default=100)
     parser.add_argument("--ema-decay", type=float, default=.999)
-    parser.add_argument("--seed-base", type=int, default=202611250000)
+    parser.add_argument(
+        "--seed-base", type=int, default=202611250000,
+        help="Start of a six-billion-seed namespace; independent run ranges must not overlap",
+    )
     parser.add_argument("--loss-validation-shots", type=int, default=64)
     parser.add_argument("--tf32", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--seconds", type=float, default=2300)

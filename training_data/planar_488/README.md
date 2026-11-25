@@ -72,6 +72,13 @@ Use the repository's [atomic Slurm command](../../README.md#complete-fault-class
 to launch or resume it. `python -m training_data.planar_488.jobs.train_atomic --help`
 lists the bounded training options.
 
+`--initialize-from` starts a new run from a source atomic checkpoint's averaged
+weights. The checksum is recorded in the new configuration. Every physical
+response, class lookup, input geometry and marker must agree; only the circuit
+hash may change when the noise probability changes. Optimizer momentum and RNG
+start from the new recipe. `--resume` restores them from the current run instead.
+Fresh runs without initialization retain their original checkpoint identity.
+
 For detector-only inference, use [`atomic_inference.py`](atomic_inference.py)
 inside an allocated GPU job:
 

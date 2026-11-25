@@ -131,10 +131,28 @@ ATOMIC_TRAINING_OUTPUT="$PWD/.runtime/atomic/JOB_ID" \
 
 Resume restores the saved recipe, optimizer, RNG and averaged inference model.
 It checks the physical responses and class markers before continuing. Reuse a
-seed base for exact reproduction; choose a different `--seed-base` for an
-independent experiment. Loss validation, policy selection and final testing
+seed base for exact reproduction. Each run reserves six billion seed values;
+independent experiments need nonoverlapping ranges, with bases at least
+6,000,000,000 apart. Loss validation, policy selection and final testing
 have separate sample streams. Completing training verifies execution; assess
 learned logical accuracy on a separately selected policy and fresh final trials.
+
+To start a new optimization run from an atomic checkpoint's averaged weights:
+
+```bash
+ATOMIC_TRAINING_OUTPUT="$PWD/.runtime/atomic/finetune" \
+    sbatch scripts/train_atomic.sbatch \
+    --initialize-from "$PWD/.runtime/atomic/SOURCE_JOB/latest.pt" \
+    --distance 7 --rounds 7 --probability .001 \
+    --learning-rate .00001 --seed-base 208611250000
+```
+
+Use the source model's distance, rounds and correction layout. Noise may change
+when the detector and correction meanings still agree. This copies all learned
+weights, including output biases, and starts a fresh optimizer and RNG. The
+example seed range follows the atomic default range; check prior run ranges in
+your workspace before treating an experiment as independent. Use `--resume`
+to continue existing optimizer progress.
 
 ## Native whole-fault GPU training on Della
 
