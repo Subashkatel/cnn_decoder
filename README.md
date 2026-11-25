@@ -4,7 +4,8 @@ Training-data generation and a neural pre-decoder for native 4.8.8 color-code
 memories. The pipeline is detector inputs, local neural corrections, residual
 detectors, then classical cleanup. Tesseract, CPU BP+LSD, and optional NVIDIA GPU
 cleanup are available. This is a research adaptation of NVIDIA's
-pre-decoder; a logical-error improvement has not been established.
+pre-decoder. Check logical errors after cleanup as well as runtime; removing
+more detector events alone does not establish an improvement.
 
 ## Setup
 
@@ -100,6 +101,37 @@ python -m ipykernel install --user --name color-code-training-data \
 ```
 
 Select that kernel in VS Code. Clear notebook outputs before committing.
+
+## Complete-fault class GPU training on Della
+
+The atomic path predicts each complete detector-and-logical fault effect as
+one correction class. It retains the nine native inputs and all flag detectors.
+See the [class data and inference guide](training_data/planar_488/README.md#complete-fault-class-data)
+for its labels, output layout and logical-frame convention.
+
+```bash
+sbatch scripts/train_atomic.sbatch --distance 7 --rounds 7
+```
+
+Each new run initializes fresh feature weights and physical class-prior output
+biases. Physical setup is compiled once inside the allocation; fresh full-noise
+training batches are then sampled on CUDA. The job uses one MIG GPU and one CPU.
+It saves `latest.pt` and `report.json` under `.runtime/atomic/JOB_ID/`.
+
+To continue a run that checkpointed at its time budget:
+
+```bash
+ATOMIC_TRAINING_OUTPUT="$PWD/.runtime/atomic/JOB_ID" \
+    sbatch scripts/train_atomic.sbatch \
+    --resume "$PWD/.runtime/atomic/JOB_ID/latest.pt"
+```
+
+Resume restores the saved recipe, optimizer, RNG and averaged inference model.
+It checks the physical responses and class markers before continuing. Reuse a
+seed base for exact reproduction; choose a different `--seed-base` for an
+independent experiment. Loss validation, policy selection and final testing
+have separate sample streams. Completing training verifies execution; assess
+learned logical accuracy on a separately selected policy and fresh final trials.
 
 ## Native whole-fault GPU training on Della
 

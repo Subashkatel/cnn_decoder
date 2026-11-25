@@ -41,8 +41,8 @@ remaining_logical = batch.logical ^ correction.logical
 The builder reads bundled source and compiles its physical responses. It needs
 no saved datasets or checkpoints. The four cases are X/phase-0, X/phase-1,
 Z/phase-0 and Z/phase-1. They share an output channel count and retain every
-native flag detector. Larger setups should be prepared on an allocated CPU
-before GPU training.
+native flag detector. Explore large CPU data setups in a Slurm CPU allocation.
+The GPU training job compiles its own physical setup once inside its allocation.
 
 Inputs have axes `(shot, input_channel, time, row, column)`. Labels have axes
 `(shot, valid_class)`. Label column `j` belongs to
@@ -60,6 +60,46 @@ Unsupervised or out-of-field faults remain in the physical inputs for cleanup.
 A true class subset can erase whole actual source outcomes; false neural
 predictions have no such guarantee. Check final logical outcomes after cleanup,
 as well as runtime, when selecting a trained model.
+
+[`gpu_atomic_sampling.py`](gpu_atomic_sampling.py) samples full physical channels
+on CUDA and computes the same class-parity labels.
+[`atomic_model.py`](atomic_model.py) uses NVIDIA's six-layer `wide_context` CNN,
+initializes its output biases from exact class priors and computes loss only at
+valid markers. [`jobs/train_atomic.py`](jobs/train_atomic.py) owns fresh training
+and exact checkpoint continuation. Its configuration and independent seed
+streams live in [`jobs/atomic_configuration.py`](jobs/atomic_configuration.py).
+Use the repository's [atomic Slurm command](../../README.md#complete-fault-class-gpu-training-on-della)
+to launch or resume it. `python -m training_data.planar_488.jobs.train_atomic --help`
+lists the bounded training options.
+
+For detector-only inference, use [`atomic_inference.py`](atomic_inference.py)
+inside an allocated GPU job:
+
+```python
+from training_data.planar_488.atomic_inference import AtomicPredecoder
+
+predecoder = AtomicPredecoder.from_checkpoint(checkpoint_path)
+prediction = predecoder.predict_batch(
+    detectors, basis="Z", start_phase=0, threshold=0.9,
+)
+residual_detectors = prediction.residual_detectors
+logical_correction = prediction.logical_correction
+```
+
+`detectors` has axes `(shot, native_detector)`, including all flag detectors.
+Bound each call's shot count to fit GPU memory. Choose its threshold on separate
+validation data. A threshold of one abstains. Inference uses
+[`gpu_atomic_actions.py`](gpu_atomic_actions.py) for the known input geometry,
+valid marker readout and complete correction effects. It allocates no physical
+noise generator and accepts no injected fault codes or logical truth.
+
+Pass the residual detectors to cleanup. If cleanup predicts logical value `l`,
+the prediction for the original history is `l XOR logical_correction`.
+Score that result against the original logical truth and retain cleanup's
+reliability flags. Checkpoint loading binds the model to its physical effects,
+native input geometry and class-marker order through
+[`atomic_identity.py`](atomic_identity.py). The native four-head workers use
+their own checkpoint and comparison formats.
 
 `--probability` and `--training-probability` use Noah's SI1000 parameter `p`,
 the depolarizing probability after a CZ gate. Reset flips occur with probability
