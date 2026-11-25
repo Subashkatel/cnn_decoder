@@ -106,6 +106,8 @@ def read_atomic_selection(path):
     validate_atomic_format(selection)
     if selection.get("status") != "completed" or selection.get("phase") != "select":
         raise ValueError("Final preparation requires completed atomic validation")
+    if selection["cohort"]["sample_role"] != "selection":
+        raise ValueError("Frozen validation selection uses the wrong physical sample role")
     choice = selection["selection"]
     policy = choice["policy"]
     if policy not in ATOMIC_POLICIES or choice["threshold"] != ATOMIC_POLICIES[policy]:

@@ -9,6 +9,7 @@ import unittest
 from training_data.planar_488.atomic_comparison import ATOMIC_COMPARISON_SCHEMA
 from training_data.planar_488.atomic_comparison import validate_atomic_prepared
 from training_data.planar_488.atomic_comparison import validate_atomic_final_selection
+from training_data.planar_488.atomic_comparison import read_atomic_selection
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_sampling import MEMORY_CASES
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
@@ -50,6 +51,18 @@ class AtomicComparisonTests(unittest.TestCase):
     def test_different_training_noise_can_share_the_same_physical_evaluation(self):
         prepared = prepared_manifest()
         validate_atomic_prepared(prepared, "validation")
+
+    def test_frozen_selection_rejects_histories_from_the_test_stream(self):
+        selection = prepared_manifest()
+        selection["phase"] = "select"
+        selection["status"] = "completed"
+        selection["cohort"]["sample_role"] = "test"
+        selection["selection"] = {"policy": "abstain", "threshold": 1.}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.json"
+            path.write_text(json.dumps(selection))
+            with self.assertRaisesRegex(ValueError, "physical sample role"):
+                read_atomic_selection(path)
 
     def test_missing_tail_or_changed_tail_batch_is_rejected(self):
         prepared = prepared_manifest()
