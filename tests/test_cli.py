@@ -30,6 +30,22 @@ runpy.run_module('training_data.planar_488.jobs.compare_gpu_cleanup', run_name='
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("usage:", completed.stdout)
 
+    def test_atomic_cleanup_help_does_not_require_torch_or_gpu_libraries(self):
+        script = '''
+import runpy
+import sys
+for module in ('torch', 'cupy', 'cudaq_qec'):
+    sys.modules[module] = None
+sys.argv = ['compare_atomic', '--help']
+runpy.run_module('training_data.planar_488.jobs.compare_atomic', run_name='__main__')
+'''
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=PROJECT_ROOT,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("--selection-rule", completed.stdout)
+
     def run_command(self, arguments, block_torch=False):
         environment = dict(os.environ)
         environment["PYTHONDONTWRITEBYTECODE"] = "1"

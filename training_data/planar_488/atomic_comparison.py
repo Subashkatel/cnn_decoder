@@ -1,7 +1,10 @@
 """Validate atomic comparison metadata without importing Torch or a GPU backend."""
 
 import json
+import math
 from pathlib import Path
+
+import numpy as np
 
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_sampling import MEMORY_CASES
@@ -140,3 +143,79 @@ def validate_atomic_final_selection(prepared, selection_path):
     if prepared["policies"] != expected_policies:
         raise ValueError("Final correction policies differ from frozen validation")
     return selection
+
+
+def validate_atomic_arrays(circuit, arrays, case, policies):
+    """Reject omitted detectors, changed shot order metadata, and incomplete residuals."""
+    shapes = {
+        "original_detectors": (case["shots"], circuit.num_detectors),
+        "original_logical": (case["shots"], circuit.num_observables),
+    }
+    for policy in policies:
+        shapes["detectors__" + policy] = shapes["original_detectors"]
+        shapes["logical__" + policy] = shapes["original_logical"]
+    if set(arrays) != set(shapes):
+        raise ValueError("Atomic residual arrays are incomplete or have unexpected fields")
+    for name, shape in shapes.items():
+        values = arrays[name]
+        if values.dtype != bool or values.shape != shape:
+            raise ValueError("Atomic detector/logical array has the wrong shape or dtype: " + name)
+    for field in ("policy_predecoder_seconds", "policy_modified_shots"):
+        if set(case[field]) != set(policies):
+            raise ValueError("Atomic policy accounting is incomplete")
+    for policy in policies:
+        seconds = case["policy_predecoder_seconds"][policy]
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError("Atomic predecoder time must be finite and nonnegative")
+        changed_detectors = arrays["detectors__" + policy] != arrays["original_detectors"]
+        changed_logical = arrays["logical__" + policy] != arrays["original_logical"]
+        changed = np.any(changed_detectors, axis=1) | np.any(changed_logical, axis=1)
+        if int(np.count_nonzero(changed)) != case["policy_modified_shots"][policy]:
+            raise ValueError("Atomic modified-shot count differs from the saved residuals")
+        if policy == "abstain" and (changed.any() or seconds != 0):
+            raise ValueError("Abstention must preserve the original history with zero neural time")
+
+
+def record_atomic_choices(report, prepared, rule):
+    """Rank validation candidates by logical failures, retaining a matched raw fallback.
+
+    The strict rule excludes any observed new failure. The alternative permits
+    a net improvement in failures. Both require reliable output and a measured
+    time gain before recommending a neural candidate. Neither proves safety on
+    the population; a separate frozen test remains necessary.
+    """
+    if rule not in ("no_new_failures", "fewest_failures"):
+        raise ValueError("Unknown atomic logical selection rule")
+    checkpoints = {entry["name"]: entry for entry in prepared["checkpoints"]}
+    active = []
+    baselines = {}
+    for candidate in report["candidates"]:
+        checkpoint = checkpoints[candidate["checkpoint"]]
+        policy = candidate["policy"]
+        candidate["threshold"] = prepared["policies"][policy]
+        candidate["checkpoint_sha256"] = checkpoint["checkpoint_sha256"]
+        candidate["modified_shots"] = sum(
+            case["policy_modified_shots"][policy] for case in checkpoint["validation"]
+        )
+        if policy == "abstain":
+            key = candidate["checkpoint"], candidate["preset"]
+            baselines[key] = candidate
+        elif candidate["modified_shots"] > 0:
+            active.append(candidate)
+    if not baselines:
+        raise ValueError("Atomic selection requires a raw cleanup fallback")
+    eligible = list(baselines.values())
+    for candidate in active:
+        key = candidate["checkpoint"], candidate["preset"]
+        baseline = baselines[key]
+        summary = candidate["summary"]
+        strict_regression = rule == "no_new_failures" and candidate["paired_changes"]["worsened"] > 0
+        faster = summary["pipeline_seconds"] < baseline["summary"]["pipeline_seconds"]
+        if summary["unreliable"] == 0 and faster and not strict_regression:
+            eligible.append(candidate)
+    def ranking(candidate):
+        summary = candidate["summary"]
+        return summary["failures"], summary["pipeline_seconds"]
+    report["selection"] = min(eligible, key=ranking)
+    report["neural_selection"] = min(active, key=ranking) if active else None
+    report["selection_rule"] = rule
