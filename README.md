@@ -202,6 +202,12 @@ remains eligible. `--selection-rule fewest_failures` instead ranks net logical
 failures while retaining the reliability and time checks. Declare that rule
 before viewing validation results. Neither rule guarantees future accuracy.
 
+To evaluate half-precision inference, add `--inference-precision fp16` to
+validation preparation. It rounds a separate model copy to FP16 and includes
+input conversion in the measured neural time. Sigmoid and correction effects
+retain FP32 arithmetic. Select precision using logical outcomes and total
+time; final preparation automatically inherits the frozen precision.
+
 To test a smaller GPU repair budget, pass
 `--presets bp10-minllr-jobs-draw2-packed` to validation cleanup. This requests
 two JOBS repair orderings after belief propagation. Select the budget using

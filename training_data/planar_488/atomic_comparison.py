@@ -9,6 +9,7 @@ import numpy as np
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_sampling import MEMORY_CASES
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
+from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS, native_execution
 from training_data.reports import file_hash
 
 
@@ -20,6 +21,21 @@ ATOMIC_POLICIES = {
 PHYSICAL_COHORT_FIELDS = (
     "distance", "rounds", "probability", "seed_base", "chunk_size", "inference_batch_size",
 )
+
+
+def resolve_atomic_inference_precision(requested, selection):
+    """Use FP32 for new validation and inherit frozen arithmetic for final testing."""
+    if requested is not None and requested not in NATIVE_INFERENCE_PRECISIONS:
+        raise ValueError("Unsupported atomic inference precision")
+    if selection is None:
+        return "fp32" if requested is None else requested
+    execution = native_execution(selection)
+    if execution is None:
+        raise ValueError("Selection lacks frozen inference precision")
+    precision = execution["inference_precision"]
+    if requested is not None and requested != precision:
+        raise ValueError("Final inference precision differs from validation")
+    return precision
 
 
 def validate_atomic_format(record):

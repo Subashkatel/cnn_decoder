@@ -10,6 +10,7 @@ import torch
 
 from training_data.budget import RunBudget
 from training_data.planar_488.atomic_comparison import ATOMIC_COMPARISON_SCHEMA, ATOMIC_POLICIES
+from training_data.planar_488.atomic_comparison import resolve_atomic_inference_precision
 from training_data.planar_488.atomic_comparison import read_atomic_selection, validate_atomic_arrays
 from training_data.planar_488.atomic_comparison import validate_atomic_final_selection, validate_atomic_prepared
 from training_data.planar_488.atomic_inference import AtomicPredecoder
@@ -21,6 +22,7 @@ from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT
 from training_data.planar_488.jobs.prepare_native_comparison import preparation_source_hashes
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record, require_cuda_allocation
 from training_data.planar_488.learning import read_checkpoint
+from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS
 from training_data.reports import file_hash, recorded_attempt, write_report
 
 
@@ -70,11 +72,13 @@ def physical_calls(cohort, case_index):
     return calls
 
 
-def inference_execution(device, tf32):
+def inference_execution(device, tf32, inference_precision="fp32"):
     """Bind timing and predictions to common arithmetic and a GPU class."""
+    if inference_precision not in NATIVE_INFERENCE_PRECISIONS:
+        raise ValueError("Unsupported atomic inference precision")
     properties = torch.cuda.get_device_properties(device)
     return {
-        "inference_precision": "fp32",
+        "inference_precision": inference_precision,
         "tf32": tf32,
         "cudnn_deterministic": True,
         "cudnn_benchmark": False,
@@ -237,6 +241,7 @@ def run(arguments):
         selection = read_atomic_selection(arguments.selection)
     elif arguments.selection is not None:
         raise ValueError("Validation preparation cannot consume a final selection")
+    inference_precision = resolve_atomic_inference_precision(arguments.inference_precision, selection)
     entries = requested_checkpoints(arguments, selection)
     policies = {"abstain": 1.}
     if selection is None:
@@ -282,7 +287,7 @@ def run(arguments):
     validate_atomic_prepared(preview, arguments.phase)
     device = require_cuda_allocation()
     budget = RunBudget(arguments.seconds)
-    execution = inference_execution(device, arguments.tf32)
+    execution = inference_execution(device, arguments.tf32, inference_precision)
     request = {
         "phase": arguments.phase,
         "cohort": cohort,
@@ -299,8 +304,10 @@ def run(arguments):
         "preparation_request": json.loads(json.dumps(request)),
         "selection_report_sha256": request["selection_sha256"],
         "timing_scope": (
-            "Warmed FP32 neural stages include detector upload, nine-channel encoding, CNN, "
+            "Warmed neural stages include detector upload, nine-channel encoding, CNN, "
             "sigmoid, class threshold/effects, residual XOR and detector/logical-frame download. "
+            "FP16 includes separate rounded weights and input conversion; sigmoid and correction "
+            "effects retain FP32 arithmetic. The execution record declares the selected precision. "
             "Each policy is charged the complete shared CNN cost. Sampling, physical/model setup, "
             "logical-truth scoring, storage and warmup are excluded. Bulk stage times are not feedback latency."
         ),
@@ -320,7 +327,12 @@ def run(arguments):
             return 0
     with recorded_attempt(report_path, report), budget.handle_signals():
         cases = build_atomic_training_cases(arguments.distance, arguments.rounds, arguments.probability)
-        models = [AtomicPredecoder.from_checkpoint(entry["path"], device, cases=cases) for entry in entries]
+        models = []
+        for entry in entries:
+            model = AtomicPredecoder.from_checkpoint(
+                entry["path"], device, cases=cases, inference_precision=inference_precision,
+            )
+            models.append(model)
         configure_precision(tf32=arguments.tf32)
         warmed = [set() for entry in entries]
         for index, case in enumerate(cases):
@@ -354,6 +366,8 @@ def main():
     parser.add_argument("--chunk-size", type=int, default=64)
     parser.add_argument("--inference-batch-size", type=int, default=64)
     parser.add_argument("--tf32", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--inference-precision", choices=NATIVE_INFERENCE_PRECISIONS,
+                        help="Validation defaults to fp32; final preparation inherits its frozen choice")
     parser.add_argument("--policies", nargs="+", choices=tuple(ATOMIC_POLICIES))
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--seconds", type=float, default=2400.)

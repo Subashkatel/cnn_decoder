@@ -1,5 +1,6 @@
 """Predict whole-fault corrections from detectors, retaining the complete logical frame."""
 
+import copy
 from dataclasses import dataclass
 import math
 
@@ -13,6 +14,31 @@ from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT
 from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
 from training_data.planar_488.jobs.runtime import configure_precision
 from training_data.planar_488.learning import read_checkpoint, require_finite
+
+
+class Float16InferenceModel(torch.nn.Module):
+    """Round a separate weight copy and include input conversion in each forward."""
+
+    def __init__(self, reference_model):
+        super().__init__()
+        self.model = copy.deepcopy(reference_model)
+        self.model.half()
+
+    def forward(self, inputs):
+        converted_inputs = inputs.to(dtype=torch.float16)
+        return self.model(converted_inputs)
+
+
+def prepare_inference_model(model, inference_precision):
+    """Preserve FP32 weights or create the explicit rounded FP16 inference copy."""
+    if inference_precision == "fp32":
+        return model
+    if inference_precision == "fp16":
+        converted = Float16InferenceModel(model)
+        converted.eval()
+        converted.requires_grad_(False)
+        return converted
+    raise ValueError("Unsupported atomic inference precision")
 
 
 @dataclass(frozen=True)
@@ -58,9 +84,13 @@ def apply_atomic_threshold(action_map, observed, probabilities, threshold):
 class AtomicPredecoder:
     """Run one shared CNN with a case-specific, complete native detector/action map."""
 
-    def __init__(self, model, cases, device="cuda:0"):
+    def __init__(self, model, cases, device="cuda:0", *, inference_precision="fp32"):
         self.device = torch.device(device)
-        self.model = model.to(self.device).eval().requires_grad_(False)
+        reference_model = model.to(self.device)
+        reference_model.eval()
+        reference_model.requires_grad_(False)
+        self.model = prepare_inference_model(reference_model, inference_precision)
+        self.inference_precision = inference_precision
         self.actions = {}
         for case in cases:
             physical = case.physical_case
@@ -68,7 +98,7 @@ class AtomicPredecoder:
             self.actions[identity] = GpuAtomicActionMap(case, self.device)
 
     @classmethod
-    def from_checkpoint(cls, checkpoint, device="cuda:0", *, cases=None):
+    def from_checkpoint(cls, checkpoint, device="cuda:0", *, cases=None, inference_precision="fp32"):
         """Load known physics or reuse compatible cases with another noise probability.
 
         Supplied cases avoid repeated compilation when several models decode
@@ -93,7 +123,7 @@ class AtomicPredecoder:
         )
         model.load_state_dict(saved["inference_model"])
         configure_precision(tf32=configuration.tf32)
-        return cls(model, cases, device)
+        return cls(model, cases, device, inference_precision=inference_precision)
 
     @torch.no_grad()
     def predict_batch(self, detectors, *, basis, start_phase, threshold):

@@ -105,21 +105,25 @@ class GpuAtomicSamplingTests(unittest.TestCase):
                 channel, time, row, column = sampler.case.marker_positions[class_offset]
                 dense[:, channel, time, row, column] = 20.
                 selected[:, class_offset] = True
-            predecoder = AtomicPredecoder(FixedLogits(dense), self.cases, sampler.device)
             physical = sampler.case.physical_case
-            prediction = predecoder.predict_batch(
-                batch.detectors, basis=physical.basis, start_phase=physical.start_phase, threshold=.5,
-            )
             expected = sampler.case.correction_effect(selected)
-            np.testing.assert_array_equal(prediction.selected_classes.cpu().numpy(), selected)
-            np.testing.assert_array_equal(prediction.logical_correction.cpu().numpy(), expected.logical)
             residual = batch.detectors.cpu().numpy() ^ expected.detectors
-            np.testing.assert_array_equal(prediction.residual_detectors.cpu().numpy(), residual)
-            abstention = predecoder.predict_batch(
-                batch.detectors, basis=physical.basis, start_phase=physical.start_phase, threshold=1.,
-            )
-            torch.testing.assert_close(abstention.residual_detectors, batch.detectors, rtol=0, atol=0)
-            self.assertFalse(abstention.logical_correction.any().item())
+            for precision in ("fp32", "fp16"):
+                with self.subTest(basis=physical.basis, phase=physical.start_phase, precision=precision):
+                    predecoder = AtomicPredecoder(
+                        FixedLogits(dense), self.cases, sampler.device, inference_precision=precision,
+                    )
+                    prediction = predecoder.predict_batch(
+                        batch.detectors, basis=physical.basis, start_phase=physical.start_phase, threshold=.5,
+                    )
+                    np.testing.assert_array_equal(prediction.selected_classes.cpu().numpy(), selected)
+                    np.testing.assert_array_equal(prediction.logical_correction.cpu().numpy(), expected.logical)
+                    np.testing.assert_array_equal(prediction.residual_detectors.cpu().numpy(), residual)
+                    abstention = predecoder.predict_batch(
+                        batch.detectors, basis=physical.basis, start_phase=physical.start_phase, threshold=1.,
+                    )
+                    torch.testing.assert_close(abstention.residual_detectors, batch.detectors, rtol=0, atol=0)
+                    self.assertFalse(abstention.logical_correction.any().item())
 
     def test_shared_cases_allow_another_noise_probability_with_exact_saved_weights(self):
         configuration = AtomicTrainingConfiguration(
