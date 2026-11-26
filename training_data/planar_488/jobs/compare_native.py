@@ -53,11 +53,15 @@ def record_native_choices(report, prepared):
 
 
 def verify_shared_cohort(directory, prepared, phase):
-    """A changed circuit or original logical label invalidates paired comparison."""
-    reference = prepared["checkpoints"][0]
+    """Compare other checkpoints against the reference's physical histories."""
+    checkpoints = prepared["checkpoints"]
+    reference = checkpoints[0]
+    other_checkpoints = checkpoints[1:]
+    if not other_checkpoints:
+        return
     for index, case in enumerate(reference[phase]):
         _, original_arrays = read_prepared_case(directory, reference, case)
-        for checkpoint in prepared["checkpoints"]:
+        for checkpoint in other_checkpoints:
             candidate = checkpoint[phase][index]
             fields = ("basis", "start_phase", "shots", "seed", "chunk_size", "circuit_sha256")
             if any(candidate[field] != case[field] for field in fields):
