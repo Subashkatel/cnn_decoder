@@ -131,6 +131,11 @@ def read_atomic_selection(path):
     policy = choice["policy"]
     if policy not in ATOMIC_POLICIES or choice["threshold"] != ATOMIC_POLICIES[policy]:
         raise ValueError("Frozen atomic threshold is unsupported or changed")
+    reference = selection.get("reference_preset")
+    if choice.get("reference_preset") != reference:
+        raise ValueError("Frozen raw reference differs from validation")
+    if reference is not None and policy == "abstain" and choice.get("preset") != reference:
+        raise ValueError("Frozen abstention uses a different raw reference")
     return selection
 
 
@@ -193,19 +198,25 @@ def validate_atomic_arrays(circuit, arrays, case, policies):
 
 
 def record_atomic_choices(report, prepared, rule):
-    """Rank validation candidates by logical failures, retaining a matched raw fallback.
+    """Rank validation candidates against their declared raw reference.
 
     The strict rule excludes any observed new failure. The alternative permits
     a net improvement in failures. Both require reliable output and a measured
     time gain before recommending a neural candidate. Neither proves safety on
     the population; a separate frozen test remains necessary.
+    Without an explicit reference, each candidate uses its matched backend.
     """
     if rule not in ("no_new_failures", "fewest_failures"):
         raise ValueError("Unknown atomic logical selection rule")
     checkpoints = {entry["name"]: entry for entry in prepared["checkpoints"]}
+    reference_preset = report.get("reference_preset")
     active = []
     baselines = {}
     for candidate in report["candidates"]:
+        if candidate.get("reference_preset") not in (None, reference_preset):
+            raise ValueError("A candidate uses a different raw reference")
+        if reference_preset is not None:
+            candidate["reference_preset"] = reference_preset
         checkpoint = checkpoints[candidate["checkpoint"]]
         policy = candidate["policy"]
         candidate["threshold"] = prepared["policies"][policy]
@@ -214,6 +225,8 @@ def record_atomic_choices(report, prepared, rule):
             case["policy_modified_shots"][policy] for case in checkpoint["validation"]
         )
         if policy == "abstain":
+            if reference_preset is not None and candidate["preset"] != reference_preset:
+                raise ValueError("A raw baseline is mislabeled as another reference")
             key = candidate["checkpoint"], candidate["preset"]
             baselines[key] = candidate
         elif candidate["modified_shots"] > 0:
@@ -222,7 +235,10 @@ def record_atomic_choices(report, prepared, rule):
         raise ValueError("Atomic selection requires a raw cleanup fallback")
     eligible = list(baselines.values())
     for candidate in active:
-        key = candidate["checkpoint"], candidate["preset"]
+        baseline_preset = candidate["preset"] if reference_preset is None else reference_preset
+        key = candidate["checkpoint"], baseline_preset
+        if key not in baselines:
+            raise ValueError("An atomic candidate lacks its raw reference")
         baseline = baselines[key]
         summary = candidate["summary"]
         strict_regression = rule == "no_new_failures" and candidate["paired_changes"]["worsened"] > 0

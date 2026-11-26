@@ -90,9 +90,31 @@ def select_neural_candidate(candidates, preset):
     return select_candidate(neural)
 
 
-def select_on_validation(prepared_directory, prepared, report, report_path, presets, *, measure=decode_batch):
+def prepare_cleanup_case(circuit, arrays, preset, measure, *, reference_preset=None, measured_reference=None):
+    """Measure the raw reference before allocating a different candidate decoder."""
+    raw_preset = preset if reference_preset is None else reference_preset
+    if measured_reference is None:
+        cleanup = NvidiaCleanup(circuit, raw_preset, batch_size=64)
+        measured_reference = measure(cleanup, arrays["original_detectors"], arrays["original_logical"])
+        if raw_preset == preset:
+            return cleanup, measured_reference
+        del cleanup
+    cleanup = NvidiaCleanup(circuit, preset, batch_size=64)
+    return cleanup, measured_reference
+
+
+def select_on_validation(
+    prepared_directory, prepared, report, report_path, presets, *, measure=decode_batch,
+    reference_preset=None,
+):
     """Reuse each GPU decoder for all policies of one physical case."""
+    if report.get("reference_preset") not in (None, reference_preset):
+        raise ValueError("Validation raw reference changed")
+    if reference_preset is not None:
+        report["reference_preset"] = reference_preset
     checkpoints = prepared["checkpoints"]
+    references = {}
+    recorded_baselines = set()
     for preset in presets:
         baseline = []
         candidate_cases = {}
@@ -104,8 +126,13 @@ def select_on_validation(prepared_directory, prepared, report, report_path, pres
                 overhead[key] = 0.0
         for case_index, reference in enumerate(checkpoints[0]["validation"]):
             circuit, arrays = read_prepared_case(prepared_directory, checkpoints[0], reference)
-            cleanup = NvidiaCleanup(circuit, preset, batch_size=64)
-            raw = measure(cleanup, arrays["original_detectors"], arrays["original_logical"])
+            saved_reference = references.get(case_index) if reference_preset is not None else None
+            cleanup, raw = prepare_cleanup_case(
+                circuit, arrays, preset, measure, reference_preset=reference_preset,
+                measured_reference=saved_reference,
+            )
+            if reference_preset is not None:
+                references[case_index] = raw
             baseline.append(raw)
             for checkpoint in checkpoints:
                 case = checkpoint["validation"][case_index]
@@ -125,13 +152,23 @@ def select_on_validation(prepared_directory, prepared, report, report_path, pres
                     candidate_cases[key].append(measured)
             del cleanup
         for (checkpoint_name, policy), cases in candidate_cases.items():
+            candidate_preset = preset
+            if policy == "abstain":
+                candidate_preset = preset if reference_preset is None else reference_preset
+                baseline_key = checkpoint_name, candidate_preset
+                if baseline_key in recorded_baselines:
+                    continue
+                recorded_baselines.add(baseline_key)
             candidate = {
-                "checkpoint": checkpoint_name, "policy": policy, "preset": preset,
+                "checkpoint": checkpoint_name, "policy": policy, "preset": candidate_preset,
                 "summary": summarize(cases, overhead[(checkpoint_name, policy)]),
                 "paired_changes": paired_changes(baseline, cases),
             }
+            if reference_preset is not None:
+                candidate["reference_preset"] = reference_preset
             report["candidates"].append(candidate)
-        report["validation_baselines"][preset] = summarize(baseline, 0.0)
+        baseline_preset = preset if reference_preset is None else reference_preset
+        report["validation_baselines"][baseline_preset] = summarize(baseline, 0.0)
         write_report(report_path, report)
         print("Finished GPU validation:", preset, flush=True)
     report["selection"] = select_candidate(report["candidates"])
@@ -147,8 +184,10 @@ def evaluate_choice(prepared_directory, prepared, selection, *, measure=decode_b
     overhead = 0.0
     for case in checkpoint["test"]:
         circuit, arrays = read_prepared_case(prepared_directory, checkpoint, case)
-        cleanup = NvidiaCleanup(circuit, selection["preset"], batch_size=64)
-        original = measure(cleanup, arrays["original_detectors"], arrays["original_logical"])
+        reference_preset = selection.get("reference_preset")
+        cleanup, original = prepare_cleanup_case(
+            circuit, arrays, selection["preset"], measure, reference_preset=reference_preset,
+        )
         original_cases.append(original)
         if selection["policy"] == "abstain":
             corrected_cases.append(original)

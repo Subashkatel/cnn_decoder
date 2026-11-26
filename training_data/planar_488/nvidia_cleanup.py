@@ -14,10 +14,12 @@ PRESETS = DEFAULT_PRESETS + (
     "bp10-minllr-osd0", "bp10-minllr-osd0-packed",
     "bp10-minllr-jobs-draw1", "bp10-minllr-jobs-draw1-packed",
     "bp10-minllr-jobs-draw2", "bp10-minllr-jobs-draw2-packed",
+    "bp10-minllr-jobs-draw4", "bp10-minllr-jobs-draw4-packed",
 )
 JOBS_DRAW_COUNTS = {
     "bp10-minllr-jobs-draw1": 1,
     "bp10-minllr-jobs-draw2": 2,
+    "bp10-minllr-jobs-draw4": 4,
 }
 
 

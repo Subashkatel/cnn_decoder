@@ -106,7 +106,7 @@ class NvidiaCleanupPackingTests(unittest.TestCase):
         detectors = np.zeros((193, 2), dtype=bool)
         detectors[1::3, 0] = True
         detectors[2::3, 1] = True
-        for draw_count in (1, 2):
+        for draw_count in (1, 2, 4):
             with self.subTest(draw_count=draw_count):
                 requested_presets = []
                 preset = "bp10-minllr-jobs-draw" + str(draw_count)

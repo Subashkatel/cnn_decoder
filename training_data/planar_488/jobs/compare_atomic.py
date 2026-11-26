@@ -27,6 +27,8 @@ def run(arguments):
         raise ValueError("Final cleanup requires frozen validation choices")
     if arguments.phase == "select" and arguments.selection is not None:
         raise ValueError("Validation cleanup cannot consume a final selection")
+    if arguments.phase == "test" and arguments.reference_preset is not None:
+        raise ValueError("Final raw reference is inherited from validation")
     budget = RunBudget(arguments.seconds)
     prepared_path = arguments.prepared / "prepared.json"
     prepared = json.loads(prepared_path.read_text())
@@ -40,6 +42,9 @@ def run(arguments):
     frozen = None
     if arguments.phase == "test":
         frozen = validate_atomic_final_selection(prepared, arguments.selection)
+    reference_preset = arguments.reference_preset
+    if frozen is not None:
+        reference_preset = frozen.get("reference_preset")
     import cupy
 
     if cupy.cuda.runtime.getDeviceCount() != 1:
@@ -73,7 +78,11 @@ def run(arguments):
             "Detector reduction and class loss are diagnostic metrics, not logical accuracy."
         ),
     }
+    if reference_preset is not None:
+        report["reference_preset"] = reference_preset
     binding = comparison_binding(arguments, report)
+    if reference_preset is not None:
+        binding["reference_preset"] = reference_preset
     binding["selection_rule"] = arguments.selection_rule if arguments.phase == "select" else None
     execution_fields = (
         "source_sha256", "backend_files_sha256", "decoder_version", "gpu", "numpy", "cupy",
@@ -98,7 +107,7 @@ def run(arguments):
             if arguments.phase == "select":
                 select_on_validation(
                     arguments.prepared, prepared, report, report_path, arguments.presets,
-                    measure=progress.measure,
+                    measure=progress.measure, reference_preset=reference_preset,
                 )
                 record_atomic_choices(report, prepared, arguments.selection_rule)
             else:
@@ -125,6 +134,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--selection", type=Path)
     parser.add_argument("--presets", choices=PRESETS, nargs="+", default=["bp10-minllr-jobs-packed"])
+    parser.add_argument("--reference-preset", choices=PRESETS,
+                        help="Raw validation reference; final testing inherits the frozen reference")
     parser.add_argument("--selection-rule", choices=("no_new_failures", "fewest_failures"), default="no_new_failures")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--seconds", type=float, default=2400.)

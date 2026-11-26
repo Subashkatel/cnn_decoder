@@ -213,6 +213,12 @@ To test a smaller GPU repair budget, pass
 two JOBS repair orderings after belief propagation. Select the budget using
 logical outcomes and total stage time on validation data.
 
+To compare that neural cleanup budget with a separately chosen raw decoder,
+also pass `--reference-preset bp10-minllr-jobs-draw4-packed`. This example
+compares raw four-draw decoding with neural corrections followed by two-draw
+decoding. Validation measures the declared raw reference once per physical
+case and freezes both decoder settings. Final cleanup inherits the reference.
+
 Final preparation accepts only the selected checkpoint and policy, verifies
 source, arithmetic and hardware settings, and draws from the separate test
 stream. The report scores every shot, including residual histories with no
