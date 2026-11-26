@@ -13,7 +13,12 @@ DEFAULT_PRESETS = ("bp60-osd0", "relay-bp", "bp10-minllr-jobs", "bp10-minllr-job
 PRESETS = DEFAULT_PRESETS + (
     "bp10-minllr-osd0", "bp10-minllr-osd0-packed",
     "bp10-minllr-jobs-draw1", "bp10-minllr-jobs-draw1-packed",
+    "bp10-minllr-jobs-draw2", "bp10-minllr-jobs-draw2-packed",
 )
+JOBS_DRAW_COUNTS = {
+    "bp10-minllr-jobs-draw1": 1,
+    "bp10-minllr-jobs-draw2": 2,
+}
 
 
 class NvidiaCleanup:
@@ -40,9 +45,10 @@ class NvidiaCleanup:
         self.pack_zero_syndromes = preset.endswith("-packed")
         backend_preset = preset.removesuffix("-packed")
         overrides = {}
-        if backend_preset == "bp10-minllr-jobs-draw1":
+        draw_count = JOBS_DRAW_COUNTS.get(backend_preset)
+        if draw_count is not None:
             backend_preset = "bp10-minllr-jobs"
-            overrides["jobs_draws"] = 1
+            overrides["jobs_draws"] = draw_count
         self.settings = nv_qldpc.preset(backend_preset, **overrides)
         repair_method = self.settings.get("osd_method")
         if repair_method in (1, 2, 3):

@@ -202,6 +202,11 @@ remains eligible. `--selection-rule fewest_failures` instead ranks net logical
 failures while retaining the reliability and time checks. Declare that rule
 before viewing validation results. Neither rule guarantees future accuracy.
 
+To test a smaller GPU repair budget, pass
+`--presets bp10-minllr-jobs-draw2-packed` to validation cleanup. This requests
+two JOBS repair orderings after belief propagation. Select the budget using
+logical outcomes and total stage time on validation data.
+
 Final preparation accepts only the selected checkpoint and policy, verifies
 source, arithmetic and hardware settings, and draws from the separate test
 stream. The report scores every shot, including residual histories with no
