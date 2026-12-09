@@ -33,7 +33,7 @@ MODEL_PROFILES = {
         dropout=0.0,
     ),
     # NVIDIA paper, Table II model 1 and Table III activation/dropout.
-    # Six inputs preserve Noah's flags; this changes the first-layer weights.
+    # Eight inputs preserve Noah's flags and round phase; this changes the first-layer weights.
     "paper_cnn1": ModelProfile(
         filters=(128, 128, 128, HEAD_COUNT),
         kernels=(3, 3, 3, 3),
@@ -57,7 +57,7 @@ MODEL_PROFILES = {
 
 
 def build_predecoder(distance: int, rounds: int, profile: str = "inspection") -> torch.nn.Module:
-    """Use the original configurable Conv3D architecture with six input channels."""
+    """Use the original configurable Conv3D architecture with all encoded input channels."""
     if profile not in MODEL_PROFILES:
         profile_names = ", ".join(MODEL_PROFILES)
         raise ValueError(f"Model profile must be one of: {profile_names}")

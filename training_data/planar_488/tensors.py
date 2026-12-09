@@ -6,14 +6,14 @@ from fractions import Fraction
 import numpy as np
 
 from training_data.detectors import StructuredDetectors, record_indices
-from training_data.planar_488.channels import FACE_CHANNELS, PAULI_ORDER, SPATIAL_CHANNELS
-from training_data.planar_488.channels import InputChannel, TargetChannel
+from training_data.planar_488.channels import FACE_CHANNELS, PAULI_ORDER, PHASE_CHANNELS
+from training_data.planar_488.channels import SPATIAL_CHANNELS, InputChannel, TargetChannel
 from training_data.planar_488.code import PlanarCode
 from training_data.planar_488.targets import CorrectionTargets, defined_spatial_targets
 from training_data.planar_488.targets import defined_temporal_targets
 
 
-EMBEDDING = "compact_data_anchors_v1"
+EMBEDDING = "compact_data_anchors_v2"
 # Octagons are the heaviest 4.8.8 faces; presence inputs divide face weight by this.
 MAXIMUM_FACE_WEIGHT = 8
 
@@ -180,6 +180,8 @@ def encode_tensors(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Encode named heads, normalizing face presence by MAXIMUM_FACE_WEIGHT.
 
+    Binary round-phase channels mark active data sites on each extraction round
+    and stay zero on empty grid padding and the final readout boundary.
     The mask places the defined targets from targets.py and excludes grid padding.
     """
     face_events = structured.face_detection_events
@@ -213,6 +215,9 @@ def encode_tensors(
     rounds = boundaries - 1
     for round_index in range(rounds):
         phase = (start_phase + round_index) % 2
+        phase_head = PHASE_CHANNELS[phase]
+        for row, column in layout.data_sites:
+            inputs[:, phase_head, round_index, row, column] = 1
         for flag_index, (row, column) in enumerate(layout.flag_sites[phase]):
             flag_column = flag_events[:, round_index, flag_index]
             inputs[:, InputChannel.FLAG_EVENT, round_index, row, column] = flag_column

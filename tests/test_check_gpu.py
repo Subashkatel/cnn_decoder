@@ -12,7 +12,7 @@ import torch
 
 from training_data.planar_488.jobs.check_gpu import verify_checkpoint
 from training_data.planar_488.jobs.runtime import compare_results, require_cuda_allocation
-from training_data.planar_488.model import build_predecoder
+from training_data.planar_488.model import HEAD_COUNT, INPUT_COUNT, build_predecoder
 from training_data.planar_488.nvidia_cleanup import NvidiaCleanup
 
 
@@ -60,9 +60,9 @@ class GpuValidationTests(unittest.TestCase):
 
     def test_paper_profile_runs_and_reloads_the_same_checkpoint(self):
         model = build_predecoder(3, 1, "paper_cnn1")
-        inputs = torch.ones((1, 6, 2, 3, 3))
-        labels = torch.zeros((1, 4, 2, 3, 3))
-        mask = torch.ones((4, 2, 3, 3), dtype=bool)
+        inputs = torch.ones((1, INPUT_COUNT, 2, 3, 3))
+        labels = torch.zeros((1, HEAD_COUNT, 2, 3, 3))
+        mask = torch.ones((HEAD_COUNT, 2, 3, 3), dtype=bool)
         zero_inputs = np.zeros(inputs.shape)
         batch = SimpleNamespace(inputs=zero_inputs, distance=3)
         tensors = (inputs, labels, mask)

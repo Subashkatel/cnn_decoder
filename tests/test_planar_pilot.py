@@ -452,15 +452,17 @@ class CleanupAndCheckpointTests(unittest.TestCase):
             with patch("torch.cuda.set_rng_state") as restore_cuda:
                 load_checkpoint(path, restored, restored_optimizer, configuration, device)
                 restore_cuda.assert_not_called()
-            checkpoint["training_schema"] = "planar_488_local_targets_v2"
-            torch.save(checkpoint, path)
-            with self.assertRaisesRegex(ValueError, "schema"):
-                load_checkpoint(path, restored, restored_optimizer, configuration, device)
+            for stale_schema in ("planar_488_local_targets_v2", "planar_488_local_targets_v4"):
+                checkpoint["training_schema"] = stale_schema
+                torch.save(checkpoint, path)
+                with self.assertRaisesRegex(ValueError, "schema"):
+                    load_checkpoint(path, restored, restored_optimizer, configuration, device)
             checkpoint["training_schema"] = TRAINING_SCHEMA
-            checkpoint["embedding"] = "physical_coordinates_v1"
-            torch.save(checkpoint, path)
-            with self.assertRaisesRegex(ValueError, "embedding"):
-                load_checkpoint(path, restored, restored_optimizer, configuration, device)
+            for stale_embedding in ("physical_coordinates_v1", "compact_data_anchors_v1"):
+                checkpoint["embedding"] = stale_embedding
+                torch.save(checkpoint, path)
+                with self.assertRaisesRegex(ValueError, "embedding"):
+                    load_checkpoint(path, restored, restored_optimizer, configuration, device)
 
     def test_zero_observed_failures_still_have_nonzero_uncertainty(self):
         lower, upper = wilson_interval(0, 100)

@@ -11,6 +11,7 @@ import stim
 import torch
 
 from training_data.detectors import describe_detectors, structure_detectors
+from training_data.planar_488.channels import PHASE_CHANNELS
 from training_data.planar_488.code import build_code, build_circuit
 from training_data.planar_488.generator import generate_batch, generate_dataset
 from training_data.planar_488.learning import train_one_step
@@ -117,6 +118,41 @@ class PlanarTrainingTests(unittest.TestCase):
                         self.assertFalse(any_logical_flip)
                         self.assertTrue(any_face_present)
                         self.assertTrue(any_flag_present)
+                        readout_phases = batch.inputs[:, list(PHASE_CHANNELS), rounds]
+                        self.assertFalse(np.any(readout_phases))
+                        for round_index in range(rounds):
+                            cycle_phase = (phase + round_index) % 2
+                            active = batch.inputs[:, PHASE_CHANNELS[cycle_phase], round_index]
+                            inactive = batch.inputs[:, PHASE_CHANNELS[1 - cycle_phase], round_index]
+                            self.assertTrue(np.any(active))
+                            self.assertFalse(np.any(inactive))
+
+    def test_phase_channels_mark_active_data_sites_and_stay_zero_at_padding_and_readout(self):
+        batches_by_key = {}
+        for distance, basis, phase, batch in self.cases:
+            batches_by_key[(distance, basis, phase)] = batch
+            with self.subTest(distance=distance, basis=basis, phase=phase):
+                height, width = batch.layout.shape
+                data_mask = np.zeros((height, width), dtype=np.float32)
+                for row, column in batch.layout.data_sites:
+                    data_mask[row, column] = 1.0
+                rounds = batch.inputs.shape[2] - 1
+                expected = np.zeros((2, rounds + 1, height, width), dtype=np.float32)
+                for round_index in range(rounds):
+                    cycle_phase = (phase + round_index) % 2
+                    expected[cycle_phase, round_index] = data_mask
+                for shot in batch.inputs:
+                    actual = shot[list(PHASE_CHANNELS)]
+                    np.testing.assert_array_equal(actual, expected)
+                # Readout slice and non-data corners remain zero in both phase channels.
+                self.assertFalse(np.any(batch.inputs[:, list(PHASE_CHANNELS), -1]))
+                empty_corners = data_mask == 0
+                self.assertFalse(np.any(batch.inputs[:, list(PHASE_CHANNELS)][..., empty_corners]))
+        for distance in (3, 7):
+            for basis in "XZ":
+                phase0_inputs = batches_by_key[(distance, basis, 0)].inputs[:, list(PHASE_CHANNELS)]
+                phase1_inputs = batches_by_key[(distance, basis, 1)].inputs[:, list(PHASE_CHANNELS)]
+                np.testing.assert_array_equal(phase0_inputs, phase1_inputs[:, ::-1])
 
     def test_presence_channels_encode_face_weight_over_eight(self):
         for _, _, _, batch in self.cases:
@@ -316,6 +352,7 @@ class PlanarTrainingTests(unittest.TestCase):
                 self.assertEqual(arrays["target_mask"].dtype, bool)
                 self.assertIn("corrected_frames_xz", arrays.files)
                 self.assertIn("temporal_xz", arrays.files)
+                self.assertIn("deferred_spatial_xz", arrays.files)
 
     def test_invalid_parameters_do_not_create_output(self):
         valid_options = {

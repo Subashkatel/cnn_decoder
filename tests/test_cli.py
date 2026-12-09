@@ -61,5 +61,6 @@ runpy.run_module('training_data.planar_488.jobs.compare_gpu_cleanup', run_name='
             completed = self.run_command(arguments, block_torch=True)
             self.assertEqual(completed.returncode, 0, completed.stderr)
             summary = json.loads(completed.stdout)
-            self.assertEqual(summary["input_shape"][1], 6)
+            self.assertEqual(summary["input_shape"][1], 8)
+            self.assertEqual(summary["input_channels"][-2:], ["phase_0", "phase_1"])
             self.assertEqual(summary["target_shape"][1], 4)
