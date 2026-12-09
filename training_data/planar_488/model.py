@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as functional
 
 from training_data.planar_488.channels import InputChannel, TargetChannel
-from training_data.planar_488.dependencies import load_nvidia_predecoder
+from training_data.planar_488.dependencies import load_nvidia_module, load_nvidia_predecoder
 
 
 INPUT_COUNT = len(InputChannel)
@@ -19,10 +19,15 @@ HEAD_COUNT = len(TargetChannel)
 class ModelProfile:
     """Convolution widths and kernel sizes per layer; the last width is the head count."""
 
-    filters: tuple[int, ...]
-    kernels: tuple[int, ...]
-    activation: str
-    dropout: float
+    filters: tuple[int, ...] = ()
+    kernels: tuple[int, ...] = ()
+    activation: str = "gelu"
+    dropout: float = 0.0
+    backbone: str = "v1"
+    embed_dim: int = 0
+    num_blocks: int = 0
+    bottleneck_ratio: int = 2
+    plain_stem: bool = False
 
 
 MODEL_PROFILES = {
@@ -65,6 +70,29 @@ MODEL_PROFILES = {
         activation="gelu",
         dropout=.01,
     ),
+    # NVIDIA PreDecoderModelMemory_v2 (3 residual blocks = 6 k=3 convs, RF13).
+    "resnet_rf13": ModelProfile(
+        filters=(128, 128, 128, 128, 128, HEAD_COUNT),
+        kernels=(3, 3, 3, 3, 3, 3),
+        activation="gelu",
+        dropout=0.0,
+        backbone="v2",
+    ),
+    "resnet_wide_rf13": ModelProfile(
+        filters=(192, 192, 192, 192, 192, HEAD_COUNT),
+        kernels=(3, 3, 3, 3, 3, 3),
+        activation="gelu",
+        dropout=0.0,
+        backbone="v2",
+    ),
+    # NVIDIA PreDecoderModelMemory_Cascade (plain k=3 stem + 5 bottleneck blocks, RF13).
+    "cascade_rf13": ModelProfile(
+        backbone="cascade",
+        embed_dim=256,
+        num_blocks=6,
+        bottleneck_ratio=2,
+        plain_stem=True,
+    ),
 }
 
 
@@ -79,6 +107,23 @@ def build_predecoder(
         profile_names = ", ".join(MODEL_PROFILES)
         raise ValueError(f"Model profile must be one of: {profile_names}")
     selected_profile = MODEL_PROFILES[profile]
+    boundary_count = rounds + 1
+    if selected_profile.backbone == "cascade":
+        predecoder_module = load_nvidia_module("model.predecoder")
+        configuration = SimpleNamespace(
+            distance=distance,
+            n_rounds=boundary_count,
+            model=SimpleNamespace(
+                input_channels=input_channels,
+                out_channels=output_channels,
+                embed_dim=selected_profile.embed_dim,
+                num_blocks=selected_profile.num_blocks,
+                bottleneck_ratio=selected_profile.bottleneck_ratio,
+                kernel_size=3,
+                plain_stem=selected_profile.plain_stem,
+            ),
+        )
+        return predecoder_module.PreDecoderModelMemory_Cascade(configuration)
     filters = list(selected_profile.filters)
     filters[-1] = output_channels
     kernels = list(selected_profile.kernels)
@@ -90,27 +135,35 @@ def build_predecoder(
         input_channels=input_channels,
         out_channels=output_channels,
     )
-    boundary_count = rounds + 1
     configuration = SimpleNamespace(
         distance=distance,
         n_rounds=boundary_count,
         model=model_configuration,
     )
+    if selected_profile.backbone == "v2":
+        predecoder_module = load_nvidia_module("model.predecoder")
+        return predecoder_module.PreDecoderModelMemory_v2(configuration)
     predecoder_class = load_nvidia_predecoder()
     return predecoder_class(configuration)
 
 
 def initialize_output_bias(model: torch.nn.Module, head_priors: np.ndarray) -> None:
-    """Start every head at its training-only prevalence, the constant-prediction baseline.
-
-    NVIDIA's model ends in the convolution net[-1], whose bias is each head's prior logit.
-    """
+    """Start every head at its training-only prevalence, the constant-prediction baseline."""
     prior_odds = head_priors / (1 - head_priors)
     prior_logits = np.log(prior_odds)
     prior_tensor = torch.from_numpy(prior_logits)
-    last_convolution = model.net[-1]
     with torch.no_grad():
-        last_convolution.bias.copy_(prior_tensor)
+        if hasattr(model, "net"):
+            model.net[-1].bias.copy_(prior_tensor)
+        elif hasattr(model, "output_projection"):
+            model.output_projection.bias.copy_(prior_tensor)
+        elif hasattr(model, "layers"):
+            last_block = model.layers[-1]
+            last_block.conv2[-1].bias.copy_(prior_tensor)
+            if isinstance(last_block.skip, torch.nn.Conv3d) and last_block.skip.bias is not None:
+                last_block.skip.bias.zero_()
+        else:
+            raise ValueError("Unsupported predecoder model for output bias initialization")
 
 
 def masked_binary_loss(
