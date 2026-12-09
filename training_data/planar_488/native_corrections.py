@@ -18,6 +18,16 @@ from training_data.planar_488.targets import defined_spatial_targets, face_syndr
 from training_data.planar_488.tensors import MAXIMUM_FACE_WEIGHT
 
 
+NATIVE_BASE_INPUT_CHANNELS = (
+    InputChannel.X_DETECTION_EVENT,
+    InputChannel.Z_DETECTION_EVENT,
+    InputChannel.X_PRESENT,
+    InputChannel.Z_PRESENT,
+    InputChannel.FLAG_EVENT,
+    InputChannel.FLAG_PRESENT,
+)
+
+
 class NativeInputChannel(IntEnum):
     RECORD_X_AND_FLAG_PRESENT = 6
     RECORD_Z_PRESENT = 7
@@ -35,7 +45,11 @@ RECORD_CHANNELS = (
     (NativeCorrectionChannel.RECORD_X_AND_FLAG, NativeInputChannel.RECORD_X_AND_FLAG_PRESENT),
     (NativeCorrectionChannel.RECORD_Z, NativeInputChannel.RECORD_Z_PRESENT),
 )
-NATIVE_INPUT_COUNT = len(InputChannel) + len(NativeInputChannel)
+NATIVE_INPUT_CHANNELS = (
+    *(channel.name.lower() for channel in NATIVE_BASE_INPUT_CHANNELS),
+    *(channel.name.lower() for channel in NativeInputChannel),
+)
+NATIVE_INPUT_COUNT = len(NATIVE_INPUT_CHANNELS)
 NATIVE_CORRECTION_EMBEDDING = "native_measurement_anchors_v1"
 
 

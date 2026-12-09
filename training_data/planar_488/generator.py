@@ -14,12 +14,14 @@ from training_data.planar_488.dependencies import NOAH_SOURCE_DIRECTORY
 from training_data.planar_488.channels import INPUT_CHANNELS, TARGET_CHANNELS
 from training_data.planar_488.code import PlanarCode, build_code, build_circuit
 from training_data.planar_488.evaluation import verify_encoded_targets
-from training_data.planar_488.label_protocol import DEFAULT_TARGET_PROTOCOL, ROUND_LOCAL_PROTOCOL
-from training_data.planar_488.label_protocol import schema_for_protocol
+from training_data.planar_488.label_protocol import DEFAULT_TARGET_PROTOCOL
+from training_data.planar_488.label_protocol import DEFERRED_ROUND_LOCAL_PROTOCOL
+from training_data.planar_488.label_protocol import ROUND_LOCAL_PROTOCOL, schema_for_protocol
 from training_data.planar_488.targets import CorrectionTargets, make_targets
 from training_data.planar_488.tensors import EMBEDDING, GridLayout
 from training_data.planar_488.tensors import build_layout, encode_tensors
-from training_data.planar_488.trajectory import Trajectory, sample_trajectory
+from training_data.planar_488.trajectory import CycleFaultTable, Trajectory
+from training_data.planar_488.trajectory import build_cycle_fault_tables, sample_trajectory
 
 
 TRAINING_SCHEMA = schema_for_protocol(DEFAULT_TARGET_PROTOCOL)
@@ -63,14 +65,23 @@ class TrainingCase:
     start_phase: int
     rounds: int
     probability: float
+    cycle_fault_tables: tuple[CycleFaultTable, ...]
 
     def sample(self, shots: int, seed: int,
                target_protocol: str = DEFAULT_TARGET_PROTOCOL) -> TrainingBatch:
         """Sample a new correlated trajectory and verify its actual masked targets."""
         schema_for_protocol(target_protocol)
         trajectory = sample_trajectory(
-            self.code, self.circuit, self.rounds, self.basis, self.start_phase, shots, seed,
+            self.code,
+            self.circuit,
+            self.rounds,
+            self.basis,
+            self.start_phase,
+            shots,
+            seed,
             independent_rounds=target_protocol == ROUND_LOCAL_PROTOCOL,
+            defer_faults=target_protocol == DEFERRED_ROUND_LOCAL_PROTOCOL,
+            cycle_fault_tables=self.cycle_fault_tables,
         )
         return self.encode_trajectory(trajectory, target_protocol)
 
@@ -130,10 +141,12 @@ def build_training_case(distance, rounds, basis, start_phase, probability) -> Tr
     reference = clean_circuit.reference_sample()
     converter = circuit.compile_m2d_converter()
     face_weights = code.checks.sum(axis=1)
+    cycle_fault_tables = build_cycle_fault_tables(code)
     return TrainingCase(
         code=code, circuit=circuit, descriptors=descriptors, layout=layout,
         reference=reference, converter=converter, face_weights=face_weights,
         basis=basis, start_phase=start_phase, rounds=rounds, probability=float(probability),
+        cycle_fault_tables=cycle_fault_tables,
     )
 
 
@@ -190,7 +203,10 @@ def generate_dataset(
         "frame_gauge": "stabilizer randomization disabled; H frames and record byproducts removed",
         "frame_boundaries": "after each ancilla reset moment; final frame before data measurement",
         "opening_reference": "first-cycle input-record signs XOR corrected input-frame syndrome",
-        "presence_encoding": "face weight divided by eight; binary flag presence",
+        "presence_encoding": (
+            "face weight divided by eight; binary flag presence; "
+            "binary phase_0/phase_1 active data-site masks"
+        ),
         "mask_policy": "observed temporal intervals; no commuting endpoint spatial supervision",
         "source_tree_sha256": source_hash,
         "source_status": (
@@ -251,6 +267,8 @@ def generate_dataset(
     }
     if trajectory.independent_spatial_errors is not None:
         sample_arrays["independent_spatial_xz"] = trajectory.independent_spatial_errors
+    if trajectory.deferred_spatial_errors is not None:
+        sample_arrays["deferred_spatial_xz"] = trajectory.deferred_spatial_errors
     np.savez_compressed(samples_path, **sample_arrays)
     summary_path = output / f"{prefix}.json"
     write_report(summary_path, summary)

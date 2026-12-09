@@ -1,12 +1,15 @@
 # Planar 4.8.8 training data
 
 Our adaptation uses Noah's unchanged native-CZ SI1000 circuits and NVIDIA's
-configurable Conv3D model. Native GPU training uses nine inputs with the
-`native_measurement_anchors_v1` correction basis and an explicit target protocol.
-The older six-input tools use `planar_488_local_targets_v4` with
-`compact_data_anchors_v1` embedding and the `round_local` protocol.
-Existing v3 checkpoints retain
-their `trajectory` protocol; a checkpoint cannot cross label versions.
+configurable Conv3D model. Native and atomic GPU training use nine inputs with
+the `native_measurement_anchors_v1` input layout (channels 0 to 5 plus native
+record presence and cycle phase). The compact-anchor local-target path uses
+`planar_488_local_targets_v5` with `compact_data_anchors_v2` embedding (eight
+inputs including binary `phase_0`/`phase_1` masks) and the
+`deferred_round_local` target protocol (Algorithm 2 CSS fault deferral on top
+of independent round-local propagation). Existing v4 (`round_local`) and v3
+(`trajectory`) protocols remain selectable via `--target-protocol`; a
+checkpoint cannot cross label versions or embeddings.
 Older v2 checkpoints and tensors are incompatible and are rejected when loading.
 This is an adaptation, not a reproduction of NVIDIA's complete training recipe.
 
@@ -201,6 +204,14 @@ does not always erase this history. The regression in
 identical late CNN inputs but different v3 targets, then verifies that v4
 removes the conflict. This implements the independent-propagation principle in
 [NVIDIA's Algorithm 3, Section III.3](https://arxiv.org/html/2607.10058v1#S3.SS3).
+In v5 (`deferred_round_local`), a precomputed single-cycle backward fault table
+maps each fired 1- or 2-qubit noise event in round `k` to its canonical end-of-round
+`(X, Z)` data error and round-`k` face syndrome, and routes its X and Z CSS
+components independently to boundary `k` or `k+1` (choosing whichever yields fewer
+temporal residual bits). This ports NVIDIA's Algorithm 2 fault deferral and
+Y-error splitting to Noah's alternating-phase 4.8.8 schedule (tested in
+[`test_fault_deferral.py`](../../tests/test_fault_deferral.py)) while preserving
+all exact detector-reconstruction and logical-class contracts.
 
 X checks detect Z errors and Z checks detect X errors. Full weight-4/8 face
 stabilizers reduce spatial labels without changing syndrome or logical class.
@@ -238,8 +249,10 @@ to a distinct supporting data site near its center. Flags use distinct nearby
 data anchors within each phase. Different channel types may share a site.
 At distance 7, 31 data sites occupy a 7x7 grid.
 
-The older embedding has six inputs: X/Z events, X/Z geometric presence, flag events, and flag
-presence. Face presence is weighted by face weight divided by 8, adapting the
+The eight compact-anchor inputs are X/Z events, X/Z geometric presence, flag
+events, flag presence, and binary `phase_0`/`phase_1` active data-site masks
+for each extraction round (zero on empty grid corners and the final readout
+boundary). Face presence is weighted by face weight divided by 8, adapting the
 paper's normalized-weight convention to this family. Flag presence is binary.
 The four outputs are Z/X spatial differences and X/Z temporal corrections.
 `target_mask` broadcasts over shots and excludes padding and undefined targets.

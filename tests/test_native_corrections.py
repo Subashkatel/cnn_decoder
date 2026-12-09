@@ -47,7 +47,7 @@ class NativeCorrectionTests(unittest.TestCase):
                 batch = case.sample(8, 27182844000100)
                 layout = NativeCorrectionLayout(case)
                 inputs = layout.encode_inputs(batch.trajectory.detector_events)
-                np.testing.assert_array_equal(inputs[:, :6], batch.inputs)
+                np.testing.assert_array_equal(inputs[:, :6], batch.inputs[:, :6])
                 for cycle in range(case.rounds):
                     expected_phase = (phase + cycle) % 2
                     np.testing.assert_array_equal(inputs[:, 8, cycle], expected_phase)

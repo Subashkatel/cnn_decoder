@@ -7,8 +7,9 @@ import numpy as np
 from training_data.planar_488.channels import PAULI_ORDER, check_axis, error_component
 from training_data.planar_488.channels import flipping_component
 from training_data.planar_488.code import PlanarCode
-from training_data.planar_488.label_protocol import DEFAULT_TARGET_PROTOCOL, ROUND_LOCAL_PROTOCOL
-from training_data.planar_488.label_protocol import schema_for_protocol
+from training_data.planar_488.label_protocol import DEFAULT_TARGET_PROTOCOL
+from training_data.planar_488.label_protocol import DEFERRED_ROUND_LOCAL_PROTOCOL
+from training_data.planar_488.label_protocol import ROUND_LOCAL_PROTOCOL, schema_for_protocol
 from training_data.planar_488.trajectory import Trajectory
 
 
@@ -137,6 +138,14 @@ def make_targets(
         if raw_spatial is None:
             raise ValueError("Round-local targets require independently propagated faults")
         verify_spatial_equivalence(code, physical_differences, raw_spatial, "Round-local propagation")
+    elif target_protocol == DEFERRED_ROUND_LOCAL_PROTOCOL:
+        raw_spatial = trajectory.deferred_spatial_errors
+        if raw_spatial is None:
+            raise ValueError("Deferred round-local targets require fault-deferred trajectories")
+        cumulative_deferred = np.logical_xor.reduce(raw_spatial, axis=1, keepdims=True)
+        verify_spatial_equivalence(
+            code, trajectory.frames[:, -1:], cumulative_deferred, "Deferred round-local propagation",
+        )
     spatial = reduce_spatial_targets(raw_spatial, code.checks)
     syndromes = face_syndromes(spatial, code.checks)
     ordered_events = face_events.transpose(0, 2, 1, 3)
@@ -148,6 +157,11 @@ def make_targets(
     measured_axis = check_axis(basis)
     unmeasured_axis = 1 - measured_axis
     opening_reference = trajectory.opening_temporal_reference[:, unmeasured_axis]
+    if target_protocol == DEFERRED_ROUND_LOCAL_PROTOCOL:
+        # Re-anchor the unprepared opening reference from frames[:, 0] to deferred raw_spatial[:, 0].
+        opening_shift = trajectory.frames[:, 0] ^ raw_spatial[:, 0]
+        opening_syndrome_shift = face_syndromes(opening_shift[:, None], code.checks)[:, 0]
+        opening_reference = opening_reference ^ opening_syndrome_shift[:, unmeasured_axis]
     temporal[:, :-1, unmeasured_axis] ^= opening_reference[:, None, :]
     final_residual = temporal[:, -1, measured_axis]
     if np.any(final_residual):

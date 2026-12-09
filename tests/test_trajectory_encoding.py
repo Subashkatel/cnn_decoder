@@ -16,7 +16,7 @@ class TrajectoryEncodingTests(unittest.TestCase):
         self.assertFalse(np.any(encoded.labels))
         self.assertFalse(np.any(encoded.trajectory.detector_events))
         self.assertFalse(np.any(encoded.trajectory.logical_flips))
-        self.assertEqual(encoded.inputs.shape, (1, 6, 4, 3, 3))
+        self.assertEqual(encoded.inputs.shape, (1, 8, 4, 3, 3))
 
     def test_replayed_detector_and_logical_claims_must_match_the_records(self):
         case = build_training_case(3, 3, "Z", 0, 0)

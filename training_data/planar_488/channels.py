@@ -30,6 +30,8 @@ class InputChannel(IntEnum):
     Z_PRESENT = 3
     FLAG_EVENT = 4
     FLAG_PRESENT = 5
+    PHASE_0 = 6
+    PHASE_1 = 7
 
 
 class TargetChannel(IntEnum):
@@ -70,4 +72,9 @@ FACE_CHANNELS = (
 SPATIAL_CHANNELS = (
     (error_component("X"), TargetChannel.X_ERROR_DIFFERENCE),
     (error_component("Z"), TargetChannel.Z_ERROR_DIFFERENCE),
+)
+# Indexed by extraction cycle phase (0 or 1).
+PHASE_CHANNELS = (
+    InputChannel.PHASE_0,
+    InputChannel.PHASE_1,
 )

@@ -6,9 +6,9 @@ import platform
 import numpy as np
 import stim
 
-from training_data.planar_488.channels import InputChannel, channel_names
+from training_data.planar_488.channels import channel_names
 from training_data.planar_488.dependencies import NOAH_SOURCE_DIRECTORY
-from training_data.planar_488.native_corrections import NativeCorrectionChannel, NativeInputChannel
+from training_data.planar_488.native_corrections import NATIVE_INPUT_CHANNELS, NativeCorrectionChannel
 from training_data.planar_488.native_sampling import build_native_training_case
 from training_data.reports import file_hash, source_tree_hash, write_report
 
@@ -65,8 +65,7 @@ def generate_native_dataset(
     np.savez_compressed(samples_path, **arrays)
     circuit_text = str(case.physical_case.circuit)
     circuit_path.write_text(circuit_text)
-    input_channels = channel_names(InputChannel)
-    input_channels.extend(channel_names(NativeInputChannel))
+    input_channels = list(NATIVE_INPUT_CHANNELS)
     summary = {
         "training_schema": case.schema,
         "embedding": case.embedding,

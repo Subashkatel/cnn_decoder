@@ -7,9 +7,8 @@ import numpy as np
 import stim
 
 from training_data.planar_488.atomic_sampling import MEMORY_CASES, build_atomic_training_cases
-from training_data.planar_488.channels import InputChannel, channel_names
 from training_data.planar_488.dependencies import NOAH_SOURCE_DIRECTORY
-from training_data.planar_488.native_corrections import NativeInputChannel
+from training_data.planar_488.native_corrections import NATIVE_INPUT_CHANNELS
 from training_data.reports import file_hash, source_tree_hash, write_report
 
 
@@ -72,8 +71,7 @@ def generate_atomic_dataset(
     finally:
         temporary.unlink(missing_ok=True)
     circuit_path.write_text(str(case.physical_case.circuit))
-    input_channels = channel_names(InputChannel)
-    input_channels.extend(channel_names(NativeInputChannel))
+    input_channels = list(NATIVE_INPUT_CHANNELS)
     circuit = case.physical_case.circuit
     summary = {
         "training_schema": case.schema,
