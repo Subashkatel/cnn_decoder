@@ -107,7 +107,11 @@ def set_learning_rate(optimizer, rate: float) -> None:
 
 @torch.no_grad()
 def update_averaged_model(averaged_model, model, decay: float) -> None:
-    """Use NVIDIA's EMA convention: old * decay + new * (1 - decay)."""
+    """Update EMA weights via old * decay + new * (1 - decay).
+
+    Released NVIDIA configs set decay=0.0001 (nearly raw weights); larger
+    values like 0.999 smooth over roughly 1 / (1 - decay) steps.
+    """
     for averaged_parameter, parameter in zip(averaged_model.parameters(), model.parameters()):
         averaged_parameter.mul_(decay)
         averaged_parameter.add_(parameter, alpha=1 - decay)

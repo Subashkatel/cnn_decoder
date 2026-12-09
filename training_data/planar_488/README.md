@@ -63,14 +63,25 @@ as well as runtime, when selecting a trained model.
 
 [`gpu_atomic_sampling.py`](gpu_atomic_sampling.py) samples full physical channels
 on CUDA and computes the same class-parity labels.
-[`atomic_model.py`](atomic_model.py) uses NVIDIA's six-layer `wide_context` CNN,
-initializes its output biases from exact class priors and computes loss only at
-valid markers. [`jobs/train_atomic.py`](jobs/train_atomic.py) owns fresh training
-and exact checkpoint continuation. Its configuration and independent seed
-streams live in [`jobs/atomic_configuration.py`](jobs/atomic_configuration.py).
-Use the repository's [atomic Slurm command](../../README.md#complete-fault-class-gpu-training-on-della)
+[`atomic_model.py`](atomic_model.py) supports NVIDIA's six-layer `wide_context`
+CNN and bottleneck `cascade_rf13` (`PreDecoderModelMemory_Cascade`) backbone,
+initializes output biases from exact class priors and computes loss only at
+valid markers. [`atomic_layout.py`](atomic_layout.py) supports both the legacy
+anchor-local slot order (`local_rank`) and translation-consistent global
+template coloring (`colored` / `atomic_template_coloring_v1`), which gives each
+relative detector template one output channel across all four memory cases using
+the same slot budget. [`jobs/train_atomic.py`](jobs/train_atomic.py) owns fresh
+training (`--embedding colored --model-profile cascade_rf13 --bf16`) and exact
+checkpoint continuation. Its configuration and independent seed streams live in
+[`jobs/atomic_configuration.py`](jobs/atomic_configuration.py). Use the
+repository's [atomic Slurm command](../../README.md#complete-fault-class-gpu-training-on-della)
 to launch or resume it. `python -m training_data.planar_488.jobs.train_atomic --help`
 lists the bounded training options.
+
+[`atomic_inference.py`](atomic_inference.py) also provides
+`apply_atomic_complete_only` (`complete_050` in comparison runs), which accepts
+the neural correction on a shot only when it clears every residual detector to
+zero and leaves partially cleared shots unmodified for classical cleanup.
 
 `--initialize-from` starts a new run from a source atomic checkpoint's averaged
 weights. The checksum is recorded in the new configuration. Every physical

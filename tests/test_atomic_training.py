@@ -8,9 +8,13 @@ import unittest
 import torch
 
 from training_data.planar_488.atomic_identity import case_fingerprints
+from training_data.planar_488.atomic_inference import read_atomic_checkpoint
+from training_data.planar_488.atomic_layout import ATOMIC_COLORED_EMBEDDING
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
 from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
+from training_data.planar_488.jobs.atomic_configuration import atomic_checkpoint_format
+from training_data.planar_488.jobs.atomic_configuration import record_atomic_configuration
 from training_data.planar_488.jobs.train_atomic import parse_arguments
 from training_data.planar_488.learning import read_checkpoint, save_checkpoint
 
@@ -62,6 +66,32 @@ class AtomicTrainingTests(unittest.TestCase):
         class_index = altered_case.valid_class_indices[-1]
         altered_case.layout.marker_positions[class_index, 0] += 1
         self.assertNotEqual(case_fingerprints(cases), original)
+
+    def test_colored_cascade_bf16_checkpoint_resumes_and_preserves_legacy_defaults(self):
+        legacy = record_atomic_configuration(AtomicTrainingConfiguration())
+        for key in ("embedding", "model_profile", "bf16"):
+            self.assertNotIn(key, legacy)
+        _, configuration = parse_arguments([
+            "--output", "unused", "--distance", "3", "--rounds", "1", "--steps", "16",
+            "--embedding", "colored", "--model-profile", "cascade_rf13", "--bf16",
+        ])
+        self.assertEqual(configuration.embedding, ATOMIC_COLORED_EMBEDDING)
+        self.assertEqual(configuration.model_profile, "cascade_rf13")
+        self.assertTrue(configuration.bf16)
+        recorded = record_atomic_configuration(configuration)
+        recorded["atomic_cases"] = []
+        model = torch.nn.Linear(2, 1)
+        optimizer = torch.optim.AdamW(model.parameters())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "colored.pt"
+            save_checkpoint(
+                path, model, optimizer, 4, recorded, inference_model=model,
+                checkpoint_format=atomic_checkpoint_format(configuration.embedding),
+            )
+            saved = read_atomic_checkpoint(path)
+            self.assertEqual(saved["embedding"], ATOMIC_COLORED_EMBEDDING)
+            _, restored = parse_arguments(["--output", directory, "--resume", str(path)])
+            self.assertEqual(restored, configuration)
 
 
 if __name__ == "__main__":

@@ -36,6 +36,23 @@ class AtomicModelTests(unittest.TestCase):
         receptive_field = 1 + sum(layer.kernel_size[0] - 1 for layer in convolutions)
         self.assertEqual(receptive_field, 13)
 
+    def test_cascade_profile_initializes_prior_biases_and_matches_rf13_shape(self):
+        output_slots = self.cases[0].output_slots
+        priors = output_slot_priors(self.cases)
+        model = build_atomic_predecoder(3, 1, output_slots, priors, model_profile="cascade_rf13")
+        bounded = np.clip(priors, 1e-7, 1 - 1e-7)
+        expected_bias = np.log(bounded / (1 - bounded))
+        actual_bias = model.output_projection.bias.detach().numpy()
+        np.testing.assert_allclose(actual_bias, expected_bias, rtol=1e-6, atol=1e-6)
+        spatial_convs = [
+            layer for layer in model.modules()
+            if isinstance(layer, torch.nn.Conv3d) and layer.kernel_size[0] > 1
+        ]
+        receptive_field = 1 + sum(layer.kernel_size[0] - 1 for layer in spatial_convs)
+        self.assertEqual(receptive_field, 13)
+        sample_output = model(torch.zeros((2, 9, 2, 3, 3)))
+        self.assertEqual(tuple(sample_output.shape), (2, output_slots, 2, 3, 3))
+
     def test_invalid_priors_are_rejected_before_model_initialization(self):
         for priors in ([.1], [np.nan, .1], [-.1, .1], [.1, 1.1]):
             with self.subTest(priors=priors):

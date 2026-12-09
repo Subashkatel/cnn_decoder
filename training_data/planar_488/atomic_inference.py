@@ -7,13 +7,25 @@ import math
 import torch
 
 from training_data.planar_488.atomic_identity import case_fingerprints, require_same_case_meanings
+from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_model import build_atomic_predecoder, output_slot_priors
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.gpu_atomic_actions import GpuAtomicActionMap
-from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
-from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
+from training_data.planar_488.jobs.atomic_configuration import (
+    AtomicTrainingConfiguration,
+    atomic_checkpoint_format,
+)
 from training_data.planar_488.jobs.runtime import configure_precision
 from training_data.planar_488.learning import read_checkpoint, require_finite
+
+
+def read_atomic_checkpoint(checkpoint, expected_configuration=None, device="cpu"):
+    """Load any supported atomic checkpoint while enforcing its exact target/embedding format."""
+    raw = torch.load(checkpoint, map_location=device, weights_only=False)
+    return read_checkpoint(
+        checkpoint, expected_configuration, device,
+        checkpoint_format=atomic_checkpoint_format(raw.get("embedding")),
+    )
 
 
 class Float16InferenceModel(torch.nn.Module):
@@ -81,6 +93,21 @@ def apply_atomic_threshold(action_map, observed, probabilities, threshold):
     )
 
 
+@torch.no_grad()
+def apply_atomic_complete_only(action_map, observed, probabilities, threshold):
+    """Keep thresholded corrections on a shot only when all residual detectors clear to zero."""
+    prediction = apply_atomic_threshold(action_map, observed, probabilities, threshold)
+    cleared = ~prediction.residual_detectors.any(dim=1)
+    residual = torch.where(cleared[:, None], prediction.residual_detectors, observed)
+    logical = torch.where(
+        cleared[:, None], prediction.logical_correction, torch.zeros_like(prediction.logical_correction),
+    )
+    selected = torch.where(cleared[:, None], prediction.selected_classes, torch.zeros_like(prediction.selected_classes))
+    return AtomicPrediction(
+        residual_detectors=residual, logical_correction=logical, selected_classes=selected,
+    )
+
+
 class AtomicPredecoder:
     """Run one shared CNN with a case-specific, complete native detector/action map."""
 
@@ -105,13 +132,15 @@ class AtomicPredecoder:
         the same physical cohort. All detector and correction meanings must
         agree with the checkpoint, even when the noise probability differs.
         """
-        saved = read_checkpoint(checkpoint, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT)
+        saved = read_atomic_checkpoint(checkpoint, None, "cpu")
         settings = dict(saved["configuration"])
         expected_cases = settings.pop("atomic_cases")
+        settings.setdefault("embedding", saved.get("embedding", ATOMIC_EMBEDDING))
         configuration = AtomicTrainingConfiguration(**settings)
         if cases is None:
             cases = build_atomic_training_cases(
                 configuration.distance, configuration.rounds, configuration.training_probability,
+                embedding=configuration.embedding,
             )
             if case_fingerprints(cases) != expected_cases:
                 raise ValueError("Checkpoint physical responses or atomic class markers changed")
@@ -120,6 +149,7 @@ class AtomicPredecoder:
         priors = output_slot_priors(cases)
         model = build_atomic_predecoder(
             configuration.distance, configuration.rounds, cases[0].output_slots, priors,
+            model_profile=configuration.model_profile,
         )
         model.load_state_dict(saved["inference_model"])
         configure_precision(tf32=configuration.tf32)

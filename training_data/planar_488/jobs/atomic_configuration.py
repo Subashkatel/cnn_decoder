@@ -3,7 +3,8 @@
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 
-from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
+from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING, ATOMIC_EMBEDDINGS
+from training_data.planar_488.atomic_model import ATOMIC_MODEL_PROFILES
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
 from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
 from training_data.planar_488.learning import CheckpointFormat
@@ -11,6 +12,13 @@ from training_data.planar_488.optimization import validate_optimizer_options
 
 
 ATOMIC_CHECKPOINT_FORMAT = CheckpointFormat(ATOMIC_TARGET_SCHEMA, ATOMIC_EMBEDDING)
+
+
+def atomic_checkpoint_format(embedding: str = ATOMIC_EMBEDDING) -> CheckpointFormat:
+    """Bind a checkpoint to the atomic complete-effect schema and its slot embedding."""
+    if embedding not in ATOMIC_EMBEDDINGS:
+        raise ValueError(f"Unsupported atomic embedding: {embedding}")
+    return CheckpointFormat(ATOMIC_TARGET_SCHEMA, embedding)
 
 
 @lru_cache(maxsize=4)
@@ -47,10 +55,17 @@ class AtomicTrainingConfiguration:
     loss_validation_shots: int = 64
     seed_base: int = 202611250000
     initial_checkpoint_sha256: str | None = None
+    embedding: str = ATOMIC_EMBEDDING
+    model_profile: str = "wide_context"
+    bf16: bool = False
 
     def __post_init__(self):
         validate_optimizer_options(self)
         _seed_layout(self.seed_base)
+        if self.embedding not in ATOMIC_EMBEDDINGS:
+            raise ValueError(f"Unsupported atomic embedding: {self.embedding}")
+        if self.model_profile not in ATOMIC_MODEL_PROFILES:
+            raise ValueError(f"Unsupported atomic model profile: {self.model_profile}")
         if self.distance < 3 or self.distance % 4 != 3:
             raise ValueError("Native distances must be 3, 7, 11, ...")
         if self.rounds < 1 or self.batch_size < 1 or self.loss_validation_shots < 1:
@@ -74,8 +89,14 @@ class AtomicTrainingConfiguration:
 
 
 def record_atomic_configuration(configuration):
-    """Preserve exact resume of fresh runs written before optional initialization."""
+    """Preserve exact resume of legacy runs written before optional extensions."""
     recorded = asdict(configuration)
     if configuration.initial_checkpoint_sha256 is None:
         del recorded["initial_checkpoint_sha256"]
+    if configuration.embedding == ATOMIC_EMBEDDING:
+        del recorded["embedding"]
+    if configuration.model_profile == "wide_context":
+        del recorded["model_profile"]
+    if not configuration.bf16:
+        del recorded["bf16"]
     return recorded

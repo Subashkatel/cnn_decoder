@@ -13,15 +13,15 @@ from training_data.planar_488.atomic_comparison import ATOMIC_COMPARISON_SCHEMA,
 from training_data.planar_488.atomic_comparison import resolve_atomic_inference_precision
 from training_data.planar_488.atomic_comparison import read_atomic_selection, validate_atomic_arrays
 from training_data.planar_488.atomic_comparison import validate_atomic_final_selection, validate_atomic_prepared
-from training_data.planar_488.atomic_inference import AtomicPredecoder
+from training_data.planar_488.atomic_inference import AtomicPredecoder, apply_atomic_complete_only
 from training_data.planar_488.atomic_inference import apply_atomic_threshold, atomic_class_probabilities
+from training_data.planar_488.atomic_inference import read_atomic_checkpoint
 from training_data.planar_488.atomic_sampling import MEMORY_CASES, build_atomic_training_cases
+from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
 from training_data.planar_488.comparison import read_prepared_case
 from training_data.planar_488.gpu_noise import GpuNoiseSampler
-from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
 from training_data.planar_488.jobs.prepare_native_comparison import preparation_source_hashes
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record, require_cuda_allocation
-from training_data.planar_488.learning import read_checkpoint
 from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS
 from training_data.reports import file_hash, recorded_attempt, write_report
 
@@ -36,11 +36,12 @@ def requested_checkpoints(arguments, selection):
             raise ValueError("Checkpoints must be unique name=path entries")
         names.add(name)
         path = Path(value).resolve()
-        saved = read_checkpoint(path, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT)
+        saved = read_atomic_checkpoint(path, None, "cpu")
         entries.append({
             "name": name,
             "path": str(path),
             "checkpoint_sha256": file_hash(path),
+            "embedding": saved["embedding"],
             "configuration": saved["configuration"],
             "training_step": saved["step"],
             "validation": [],
@@ -91,6 +92,12 @@ def inference_execution(device, tf32, inference_precision="fp32"):
     }
 
 
+def _apply_policy(action_map, observed, probabilities, policy, threshold):
+    if policy.startswith("complete_"):
+        return apply_atomic_complete_only(action_map, observed, probabilities, threshold)
+    return apply_atomic_threshold(action_map, observed, probabilities, threshold)
+
+
 @torch.no_grad()
 def predict_policies(predecoder, case, detectors, policies, *, batch_size, warmed):
     """Charge each active policy its full CNN cost, transfers and correction work.
@@ -111,7 +118,7 @@ def predict_policies(predecoder, case, detectors, policies, *, batch_size, warme
         if shape_key not in warmed:
             observed, probabilities = atomic_class_probabilities(predecoder.model, action_map, observed_batch)
             for policy in residuals:
-                prediction = apply_atomic_threshold(action_map, observed, probabilities, policies[policy])
+                prediction = _apply_policy(action_map, observed, probabilities, policy, policies[policy])
                 prediction.residual_detectors.cpu().numpy()
                 prediction.logical_correction.cpu().numpy()
             torch.cuda.synchronize(predecoder.device)
@@ -123,7 +130,7 @@ def predict_policies(predecoder, case, detectors, policies, *, batch_size, warme
         inference_seconds = time.perf_counter() - started
         for policy in residuals:
             started = time.perf_counter()
-            prediction = apply_atomic_threshold(action_map, observed, probabilities, policies[policy])
+            prediction = _apply_policy(action_map, observed, probabilities, policy, policies[policy])
             residual = prediction.residual_detectors.cpu().numpy()
             logical = prediction.logical_correction.cpu().numpy()
             torch.cuda.synchronize(predecoder.device)
@@ -260,11 +267,13 @@ def run(arguments):
         "inference_batch_size": arguments.inference_batch_size,
         "sample_role": "selection" if arguments.phase == "validation" else "test",
     }
+    embeddings = list(dict.fromkeys(entry["embedding"] for entry in entries))
+    report_embedding = embeddings[0] if len(embeddings) == 1 else "mixed"
     # The metadata validator also checks dimensions and all per-case call bounds.
     preview = {
         "comparison_schema": ATOMIC_COMPARISON_SCHEMA,
-        "training_schema": ATOMIC_CHECKPOINT_FORMAT.training_schema,
-        "embedding": ATOMIC_CHECKPOINT_FORMAT.embedding,
+        "training_schema": ATOMIC_TARGET_SCHEMA,
+        "embedding": report_embedding,
         "status": "prepared",
         "phase": arguments.phase,
         "cohort": cohort,
@@ -326,11 +335,18 @@ def run(arguments):
         if report["status"] == "prepared":
             return 0
     with recorded_attempt(report_path, report), budget.handle_signals():
-        cases = build_atomic_training_cases(arguments.distance, arguments.rounds, arguments.probability)
+        cases_by_embedding = {
+            embedding: build_atomic_training_cases(
+                arguments.distance, arguments.rounds, arguments.probability, embedding=embedding,
+            )
+            for embedding in embeddings
+        }
+        cases = cases_by_embedding[embeddings[0]]
         models = []
         for entry in entries:
             model = AtomicPredecoder.from_checkpoint(
-                entry["path"], device, cases=cases, inference_precision=inference_precision,
+                entry["path"], device, cases=cases_by_embedding[entry["embedding"]],
+                inference_precision=inference_precision,
             )
             models.append(model)
         configure_precision(tf32=arguments.tf32)

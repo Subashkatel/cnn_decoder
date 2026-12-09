@@ -12,21 +12,29 @@ import torch
 
 from training_data.budget import RunBudget
 from training_data.planar_488.atomic_identity import case_fingerprints
+from training_data.planar_488.atomic_inference import read_atomic_checkpoint
 from training_data.planar_488.atomic_initialization import initialize_atomic_weights
-from training_data.planar_488.atomic_model import atomic_binary_loss, build_atomic_predecoder
-from training_data.planar_488.atomic_model import output_slot_priors
+from training_data.planar_488.atomic_layout import ATOMIC_COLORED_EMBEDDING, ATOMIC_EMBEDDING
+from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDINGS
+from training_data.planar_488.atomic_model import ATOMIC_MODEL_PROFILES, atomic_binary_loss
+from training_data.planar_488.atomic_model import build_atomic_predecoder, output_slot_priors
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.gpu_atomic_sampling import GpuAtomicSampler
-from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
 from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
+from training_data.planar_488.jobs.atomic_configuration import atomic_checkpoint_format
 from training_data.planar_488.jobs.atomic_configuration import record_atomic_configuration
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record
 from training_data.planar_488.jobs.runtime import require_cuda_allocation
-from training_data.planar_488.learning import load_checkpoint, read_checkpoint, require_finite
-from training_data.planar_488.learning import save_checkpoint
+from training_data.planar_488.learning import load_checkpoint, require_finite, save_checkpoint
 from training_data.planar_488.optimization import build_optimizer, learning_rate_for_step
 from training_data.planar_488.optimization import set_learning_rate, update_averaged_model
 from training_data.reports import file_hash, recorded_attempt, write_report
+
+
+EMBEDDING_ALIASES = {
+    "local_rank": ATOMIC_EMBEDDING,
+    "colored": ATOMIC_COLORED_EMBEDDING,
+}
 
 
 @dataclass
@@ -55,8 +63,10 @@ def prepare_session(configuration, output, device, resume=None, *, initialize_fr
     if needs_initial_weights != (initialize_from is not None):
         raise ValueError("A new initialized run must provide its recorded initial checkpoint")
     started = time.monotonic()
+    checkpoint_format = atomic_checkpoint_format(configuration.embedding)
     cases = build_atomic_training_cases(
         configuration.distance, configuration.rounds, configuration.training_probability,
+        embedding=configuration.embedding,
     )
     recorded = record_atomic_configuration(configuration)
     recorded["atomic_cases"] = case_fingerprints(cases)
@@ -70,6 +80,7 @@ def prepare_session(configuration, output, device, resume=None, *, initialize_fr
     torch.manual_seed(configuration.sample_seed("torch"))
     model = build_atomic_predecoder(
         configuration.distance, configuration.rounds, cases[0].output_slots, priors,
+        model_profile=configuration.model_profile,
     )
     initialization = {"mode": "fresh random features and exact physical output priors"}
     if initialize_from is not None:
@@ -84,8 +95,8 @@ def prepare_session(configuration, output, device, resume=None, *, initialize_fr
         completed = 0
         report = {
             "status": "initializing", "configuration": recorded,
-            "training_schema": ATOMIC_CHECKPOINT_FORMAT.training_schema,
-            "embedding": ATOMIC_CHECKPOINT_FORMAT.embedding,
+            "training_schema": checkpoint_format.training_schema,
+            "embedding": checkpoint_format.embedding,
             "initialization": initialization,
             "history": [], "completed_steps": 0, "training_histories": 0,
             "head_priors": priors.tolist(),
@@ -96,7 +107,7 @@ def prepare_session(configuration, output, device, resume=None, *, initialize_fr
             raise ValueError("Resume changes the recorded physics or training settings")
         completed = load_checkpoint(
             resume, model, optimizer, recorded, device, inference_model=averaged,
-            checkpoint_format=ATOMIC_CHECKPOINT_FORMAT,
+            checkpoint_format=checkpoint_format,
         )
         if completed < report["completed_steps"]:
             raise ValueError("Resume must continue the latest recorded checkpoint")
@@ -120,7 +131,9 @@ def validation_metrics(session):
     session.averaged_model.eval()
     cases = []
     for sampler, batch in zip(session.samplers, session.validation_batches):
-        loss = atomic_binary_loss(session.averaged_model, sampler, batch)
+        loss = atomic_binary_loss(
+            session.averaged_model, sampler, batch, bf16=session.configuration.bf16,
+        )
         require_finite(loss, "atomic validation loss")
         cases.append(float(loss.item()))
     return {
@@ -133,7 +146,9 @@ def update_model(session, sampler, batch):
     """Update features and complete-class heads, then the inference moving average."""
     session.model.train()
     session.optimizer.zero_grad(set_to_none=True)
-    loss = atomic_binary_loss(session.model, sampler, batch)
+    loss = atomic_binary_loss(
+        session.model, sampler, batch, bf16=session.configuration.bf16,
+    )
     require_finite(loss, "atomic training loss")
     loss.backward()
     parameters = session.model.parameters()
@@ -147,10 +162,11 @@ def update_model(session, sampler, batch):
 def publish_checkpoint(session):
     """Atomically save weights, optimizer, RNG, EMA and matching progress counters."""
     path = session.output / "latest.pt"
+    checkpoint_format = atomic_checkpoint_format(session.configuration.embedding)
     save_checkpoint(
         path, session.model, session.optimizer, session.completed_steps,
         session.recorded_configuration, inference_model=session.averaged_model,
-        checkpoint_format=ATOMIC_CHECKPOINT_FORMAT,
+        checkpoint_format=checkpoint_format,
     )
     report = session.report
     report["completed_steps"] = session.completed_steps
@@ -217,6 +233,9 @@ def argument_parser():
         help="Start of a six-billion-seed namespace; independent run ranges must not overlap",
     )
     parser.add_argument("--loss-validation-shots", type=int, default=64)
+    parser.add_argument("--embedding", choices=(*EMBEDDING_ALIASES, *ATOMIC_EMBEDDINGS), default=ATOMIC_EMBEDDING)
+    parser.add_argument("--model-profile", choices=ATOMIC_MODEL_PROFILES, default="wide_context")
+    parser.add_argument("--bf16", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--tf32", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--seconds", type=float, default=2300)
     parser.add_argument("--validation-interval", type=int, default=256)
@@ -231,13 +250,13 @@ def parse_arguments(arguments=None):
     if preliminary.resume is not None and preliminary.initialize_from is not None:
         parser.error("Use --resume to continue or --initialize-from to start a new run")
     if preliminary.resume is not None:
-        saved = read_checkpoint(
-            preliminary.resume, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT,
-        )
+        saved = read_atomic_checkpoint(preliminary.resume, None, "cpu")
         settings = dict(saved["configuration"])
         settings.pop("atomic_cases")
+        settings.setdefault("embedding", saved["embedding"])
         parser.set_defaults(**settings)
     parsed = parser.parse_args(arguments)
+    parsed.embedding = EMBEDDING_ALIASES.get(parsed.embedding, parsed.embedding)
     if parsed.rounds is None:
         parsed.rounds = parsed.distance
     if not math.isfinite(parsed.seconds) or parsed.seconds <= 0:

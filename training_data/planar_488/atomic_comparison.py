@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
+from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDINGS
 from training_data.planar_488.atomic_sampling import MEMORY_CASES
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
 from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS, native_execution
@@ -16,7 +16,7 @@ from training_data.reports import file_hash
 ATOMIC_COMPARISON_SCHEMA = "planar_488_atomic_comparison_v1"
 ATOMIC_POLICIES = {
     "abstain": 1., "atomic_050": .5, "atomic_090": .9,
-    "atomic_099": .99, "atomic_0999": .999,
+    "atomic_099": .99, "atomic_0999": .999, "complete_050": .5,
 }
 PHYSICAL_COHORT_FIELDS = (
     "distance", "rounds", "probability", "seed_base", "chunk_size", "inference_batch_size",
@@ -44,7 +44,7 @@ def validate_atomic_format(record):
         raise ValueError("Unsupported atomic comparison schema")
     if record.get("training_schema") != ATOMIC_TARGET_SCHEMA:
         raise ValueError("Comparison requires complete atomic class targets")
-    if record.get("embedding") != ATOMIC_EMBEDDING:
+    if record.get("embedding") not in (*ATOMIC_EMBEDDINGS, "mixed"):
         raise ValueError("Comparison has a different atomic marker layout")
 
 

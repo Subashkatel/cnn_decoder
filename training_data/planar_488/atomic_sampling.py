@@ -5,8 +5,9 @@ from typing import ClassVar
 
 import numpy as np
 
-from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
-from training_data.planar_488.atomic_layout import AtomicEmbedding, GeometryRegistry
+from training_data.planar_488.atomic_layout import ATOMIC_COLORED_EMBEDDING, ATOMIC_EMBEDDING
+from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDINGS, AtomicEmbedding
+from training_data.planar_488.atomic_layout import GeometryRegistry, assign_colored_slots
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA, AtomicEffectTargets
 from training_data.planar_488.categorical_noise import sample_noise_codes
 from training_data.planar_488.generator import TrainingCase, build_training_case
@@ -47,8 +48,8 @@ class AtomicTrainingCase:
     layout: AtomicEmbedding
     valid_class_indices: np.ndarray
     output_slots: int
+    embedding: str = ATOMIC_EMBEDDING
     schema: ClassVar[str] = ATOMIC_TARGET_SCHEMA
-    embedding: ClassVar[str] = ATOMIC_EMBEDDING
 
     @property
     def marker_positions(self):
@@ -95,14 +96,15 @@ class AtomicTrainingCase:
         return self.targets.erase_true_classes(source_codes, full)
 
 
-def build_atomic_training_cases(distance, rounds, probability):
+def build_atomic_training_cases(distance, rounds, probability, *, embedding=ATOMIC_EMBEDDING):
     """Build all four memory cases directly from bundled source and Stim responses.
 
     CPU setup compiles physical responses and complete source correction
-    classes. Missing setup should be prepared before reserving a training GPU.
-    Every returned case uses the same output channel count, with its own
-    valid class positions. Physical noise and all native flag inputs remain.
+    classes. Every returned case uses the same output channel count, with its
+    own valid class positions. Physical noise and all native flag inputs remain.
     """
+    if embedding not in ATOMIC_EMBEDDINGS:
+        raise ValueError(f"Unsupported atomic embedding: {embedding}")
     registry = GeometryRegistry()
     cases = []
     for basis, phase in MEMORY_CASES:
@@ -125,16 +127,16 @@ def build_atomic_training_cases(distance, rounds, probability):
             layout=layout,
             valid_class_indices=valid_classes,
             output_slots=layout.slot_count,
+            embedding=embedding,
         )
         cases.append(case)
-    if registry.conflicting_keys:
-        conflict_count = len(registry.conflicting_keys)
-        raise ValueError(f"Atomic local geometry has {conflict_count} conflicting output-slot meanings")
-    common_output_slots = max(case.output_slots for case in cases)
+    if embedding == ATOMIC_COLORED_EMBEDDING:
+        common_output_slots = assign_colored_slots([case.layout for case in cases])
+    else:
+        if registry.conflicting_keys:
+            conflict_count = len(registry.conflicting_keys)
+            raise ValueError(f"Atomic local geometry has {conflict_count} conflicting output-slot meanings")
+        common_output_slots = max(case.output_slots for case in cases)
     if common_output_slots == 0:
         raise ValueError("The physical setup has no eligible local correction classes")
-    shared_cases = []
-    for case in cases:
-        shared_case = replace(case, output_slots=common_output_slots)
-        shared_cases.append(shared_case)
-    return shared_cases
+    return [replace(case, output_slots=common_output_slots) for case in cases]

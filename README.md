@@ -118,11 +118,18 @@ See the [class data and inference guide](training_data/planar_488/README.md#comp
 for its labels, output layout and logical-frame convention.
 
 ```bash
-sbatch scripts/train_atomic.sbatch --distance 7 --rounds 7
+sbatch scripts/train_atomic.sbatch --distance 7 --rounds 7 \
+    --embedding colored --model-profile cascade_rf13 \
+    --probability .003 --ema-decay .0001 --bf16
 ```
 
-For a short execution check, use `--distance 3 --rounds 1 --steps 16
---batch-size 4 --loss-validation-shots 4` instead.
+`--embedding colored` assigns each relative detector template one global output
+channel across all four memory cases using the same slot budget (legacy
+checkpoints use `--embedding local_rank`). `--model-profile cascade_rf13`
+selects NVIDIA's RF13 bottleneck residual backbone (`wide_context` is the
+legacy six-layer Conv3D default). For a short execution check, use
+`--distance 3 --rounds 1 --steps 16 --batch-size 4 --loss-validation-shots 4`
+instead.
 
 Each new run initializes fresh feature weights and physical class-prior output
 biases. Physical setup is compiled once inside the allocation; fresh full-noise

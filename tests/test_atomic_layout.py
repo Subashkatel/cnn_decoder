@@ -5,7 +5,12 @@ import unittest
 
 import numpy as np
 
-from training_data.planar_488.atomic_layout import AtomicEmbedding, GeometryRegistry
+from training_data.planar_488.atomic_layout import (
+    ATOMIC_COLORED_EMBEDDING,
+    AtomicEmbedding,
+    GeometryRegistry,
+)
+from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 
 
 class AtomicGeometryTests(unittest.TestCase):
@@ -34,6 +39,24 @@ class AtomicGeometryTests(unittest.TestCase):
         self.assertTrue(fitting.eligible[1])
         np.testing.assert_array_equal(fitting.marker_positions[1], [0, 0, 0, 6])
         self.assertFalse(oversized.eligible[1])
+
+    def test_colored_slots_assign_one_global_slot_per_template_without_anchor_collisions(self):
+        colored_cases = build_atomic_training_cases(3, 1, .01, embedding=ATOMIC_COLORED_EMBEDDING)
+        template_to_slot = {}
+        for case in colored_cases:
+            self.assertEqual(case.embedding, ATOMIC_COLORED_EMBEDDING)
+            seen_markers = set()
+            for class_index, marker in zip(case.valid_class_indices, case.marker_positions):
+                marker_tuple = tuple(int(coord) for coord in marker)
+                self.assertNotIn(marker_tuple, seen_markers)
+                seen_markers.add(marker_tuple)
+                template = case.layout.templates[int(class_index)]
+                slot = marker_tuple[0]
+                if template in template_to_slot:
+                    self.assertEqual(template_to_slot[template], slot)
+                else:
+                    template_to_slot[template] = slot
+        self.assertGreater(len(template_to_slot), 0)
 
 
 if __name__ == "__main__":

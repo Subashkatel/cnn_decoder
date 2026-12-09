@@ -1,8 +1,7 @@
 """Initialize learned atomic weights only when their detector/action meanings agree."""
 
 from training_data.planar_488.atomic_identity import require_same_case_meanings
-from training_data.planar_488.jobs.atomic_configuration import ATOMIC_CHECKPOINT_FORMAT
-from training_data.planar_488.learning import read_checkpoint
+from training_data.planar_488.atomic_inference import read_atomic_checkpoint
 from training_data.reports import file_hash
 
 
@@ -15,9 +14,7 @@ def initialize_atomic_weights(model, checkpoint_path, expected_sha256, requested
     """
     if file_hash(checkpoint_path) != expected_sha256:
         raise ValueError("Initial checkpoint checksum differs from the recorded source")
-    saved = read_checkpoint(
-        checkpoint_path, None, "cpu", checkpoint_format=ATOMIC_CHECKPOINT_FORMAT,
-    )
+    saved = read_atomic_checkpoint(checkpoint_path, None, "cpu")
     source_cases = saved["configuration"].get("atomic_cases")
     require_same_case_meanings(source_cases, requested_cases)
     weights = saved.get("inference_model", saved["model"])

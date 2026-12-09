@@ -5,6 +5,7 @@ import unittest
 import torch
 
 from training_data.planar_488.atomic_comparison import resolve_atomic_inference_precision
+from training_data.planar_488.atomic_inference import apply_atomic_complete_only
 from training_data.planar_488.atomic_inference import atomic_class_probabilities, prepare_inference_model
 
 
@@ -83,6 +84,20 @@ class AtomicPrecisionTests(unittest.TestCase):
             resolve_atomic_inference_precision("fp32", selected)
         legacy = {"execution": {"tf32": True}}
         self.assertEqual(resolve_atomic_inference_precision(None, legacy), "fp32")
+
+    def test_complete_only_policy_keeps_zero_residual_shots_and_abstains_on_partial_residuals(self):
+        class TwoShotActionMap:
+            def correction_effect(self, selected):
+                return selected[:, :2], selected[:, :1]
+
+        observed = torch.tensor([[True, False], [True, True]], dtype=torch.bool)
+        probabilities = torch.tensor([[0.9, 0.1], [0.9, 0.1]], dtype=torch.float32)
+        prediction = apply_atomic_complete_only(TwoShotActionMap(), observed, probabilities, 0.5)
+        self.assertTrue(torch.equal(prediction.residual_detectors[0], torch.tensor([False, False])))
+        self.assertTrue(torch.equal(prediction.logical_correction[0], torch.tensor([True])))
+        self.assertTrue(torch.equal(prediction.residual_detectors[1], observed[1]))
+        self.assertTrue(torch.equal(prediction.logical_correction[1], torch.tensor([False])))
+        self.assertFalse(prediction.selected_classes[1].any())
 
 
 if __name__ == "__main__":

@@ -1,11 +1,14 @@
 """Place whole-effect class predictions inside the CNN's receptive field."""
 
+from collections import defaultdict
 import hashlib
 
 import numpy as np
 
 
 ATOMIC_EMBEDDING = "atomic_detector_center_local_rank_v1"
+ATOMIC_COLORED_EMBEDDING = "atomic_template_coloring_v1"
+ATOMIC_EMBEDDINGS = (ATOMIC_EMBEDDING, ATOMIC_COLORED_EMBEDDING)
 
 
 class GeometryRegistry:
@@ -142,3 +145,42 @@ class AtomicEmbedding:
             "distinct_relative_templates": self.global_template_count,
             "maximum_detector_support_span": self.maximum_support_span,
         }
+
+
+def assign_colored_slots(layouts):
+    """Give each relative detector template one global output slot across all cases.
+
+    Templates that share any (time, row, column) anchor in any case receive
+    distinct slots via deterministic largest-degree-first graph coloring.
+    """
+    adjacency = defaultdict(set)
+    all_templates = set()
+    for layout in layouts:
+        by_anchor = defaultdict(set)
+        for class_index, template in layout.templates.items():
+            anchor = tuple(int(coord) for coord in layout.marker_positions[class_index, 1:])
+            by_anchor[anchor].add(template)
+            all_templates.add(template)
+        for templates in by_anchor.values():
+            template_list = list(templates)
+            for first in range(len(template_list)):
+                template_a = template_list[first]
+                for second in range(first + 1, len(template_list)):
+                    template_b = template_list[second]
+                    adjacency[template_a].add(template_b)
+                    adjacency[template_b].add(template_a)
+    ordered = sorted(all_templates, key=lambda tmpl: (-len(adjacency[tmpl]), tmpl))
+    template_slot = {}
+    for template in ordered:
+        used = {template_slot[neighbor] for neighbor in adjacency[template] if neighbor in template_slot}
+        slot = 0
+        while slot in used:
+            slot += 1
+        template_slot[template] = slot
+    slot_count = max(template_slot.values()) + 1 if template_slot else 0
+    for layout in layouts:
+        for class_index, template in layout.templates.items():
+            layout.marker_positions[class_index, 0] = template_slot[template]
+        layout.slot_count = slot_count
+        layout.name = ATOMIC_COLORED_EMBEDDING
+    return slot_count
