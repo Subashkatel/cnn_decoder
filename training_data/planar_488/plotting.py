@@ -236,7 +236,7 @@ def _save_pair(fig, out_stem: Path) -> tuple[Path, Path]:
 
 
 def _plot_series_with_zero_bounds(
-    ax: plt.Axes,
+    ax: Any,
     xs: list[float],
     records: list[dict],
     *,
@@ -245,6 +245,7 @@ def _plot_series_with_zero_bounds(
     linestyle: str,
     label: str,
     zorder: int = 6,
+    zero_text_offset: tuple[int, int] = (6, 4),
 ) -> None:
     """Plot measured points with 95% Clopper-Pearson CIs; draw explicit upper-bound arrows for 0/N."""
     nz_x, nz_y, nz_lo, nz_hi = [], [], [], []
@@ -274,7 +275,7 @@ def _plot_series_with_zero_bounds(
         )
         ax.annotate(
             f"0/{zshots:,}\n(95% UB)",
-            xy=(zx, zhi), xytext=(6, 4), textcoords="offset points",
+            xy=(zx, zhi), xytext=zero_text_offset, textcoords="offset points",
             fontsize=7.3, color=color, fontweight="bold",
         )
 
@@ -386,7 +387,10 @@ def plot_ler_vs_physical_error(
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.xaxis.set_major_formatter(mpl.ticker.ScalarFormatter())
+    p_vals = sorted({round(float(r["probability"]) * 1e3, 4) for r in main_recs})
+    if p_vals:
+        ax.set_xticks(p_vals)
+        ax.set_xticklabels([f"{v:g}" for v in p_vals])
     ax.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
     ax.set_xlabel(r"Physical error rate, $p$ ($\times 10^{-3}$)")
     ax.set_ylabel("Logical error rate / round (95% Clopper-Pearson CI)")
@@ -411,6 +415,9 @@ def plot_ler_vs_runtime(
     selected_ps = [p for p in (0.001, 0.003) if any(math.isclose(p, q, rel_tol=1e-6) for q in probs)]
     if not selected_ps:
         selected_ps = probs[:2]
+    if not selected_ps:
+        fig, _ = plt.subplots(figsize=(5.5, 4.1), constrained_layout=True)
+        return _save_pair(fig, out_stem)
 
     fig, axes = plt.subplots(1, len(selected_ps), figsize=(4.9 * len(selected_ps), 4.1), constrained_layout=True)
     if len(selected_ps) == 1:
@@ -433,21 +440,25 @@ def plot_ler_vs_runtime(
             _plot_series_with_zero_bounds(
                 ax, xs, bp, color="#333333", marker="o", linestyle="--",
                 label="Standalone Algorithmic GPU BP", zorder=5,
+                zero_text_offset=(8, 9),
             )
             for x, r in zip(xs, bp):
                 y = float(r["per_round_ler"]) if r["failures"] > 0 else float(r["per_round_ci95"][1])
-                ax.annotate(f"d={r['distance']}", xy=(x, y), xytext=(5, 4), textcoords="offset points",
+                off = (8, -13) if r["failures"] == 0 else (6, 4)
+                ax.annotate(f"d={r['distance']}", xy=(x, y), xytext=off, textcoords="offset points",
                             fontsize=7.5, color="#333333")
         if nn:
             xs = [float(r["timing_us_per_round"]["total"]) for r in nn]
             _plot_series_with_zero_bounds(
                 ax, xs, nn, color="#0b8a5f", marker="s", linestyle="-",
                 label=nn[-1].get("label", "Our Neural Pre-Decoder + GPU BP"), zorder=6,
+                zero_text_offset=(-24, 9),
             )
             for x, r in zip(xs, nn):
                 y = float(r["per_round_ler"]) if r["failures"] > 0 else float(r["per_round_ci95"][1])
                 tag = f"d={r['distance']}*" if r.get("zero_shot") else f"d={r['distance']}"
-                ax.annotate(tag, xy=(x, y), xytext=(5, -10), textcoords="offset points",
+                off = (-34, -13) if r["failures"] == 0 else (5, -12)
+                ax.annotate(tag, xy=(x, y), xytext=off, textcoords="offset points",
                             fontsize=7.5, color="#0b8a5f", fontweight="bold")
 
         if math.isclose(p_val, 0.001, rel_tol=1e-6) and noah_d15 is not None and tesseract_us_per_round_d15:
@@ -462,6 +473,8 @@ def plot_ler_vs_runtime(
 
         ax.set_xscale("log")
         ax.set_yscale("log")
+        x_lo, x_hi = ax.get_xlim()
+        ax.set_xlim(x_lo * 0.72, x_hi * 1.55)
         ax.xaxis.set_major_formatter(mpl.ticker.ScalarFormatter())
         ax.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
         ax.set_xlabel(r"End-to-end decoding runtime ($\mu$s / round)")
@@ -480,13 +493,20 @@ def plot_runtime_bars(
     out_stem: Path,
     *,
     tesseract_us_per_round_d15: float | None = None,
+    probabilities: tuple[float, ...] | None = None,
 ) -> tuple[Path, Path]:
     """Generate NVIDIA Fig. 11 style log-scale stacked runtime bars (us/round)."""
     mpl, plt, Patch = _apply_paper_style()
-    fig, ax = plt.subplots(figsize=(8.8, 3.9), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(9.2, 4.1), constrained_layout=True)
 
     main_recs = [r for r in records if r.get("category") == "main"]
-    keys = sorted({(int(r["distance"]), float(r["probability"])) for r in main_recs})
+    all_keys = sorted({(int(r["distance"]), float(r["probability"])) for r in main_recs})
+    if probabilities is not None:
+        keys = [k for k in all_keys if any(math.isclose(k[1], p, rel_tol=1e-6) for p in probabilities)]
+    elif len(all_keys) > 8:
+        keys = [k for k in all_keys if any(math.isclose(k[1], p, rel_tol=1e-6) for p in (0.001, 0.003))]
+    else:
+        keys = all_keys
 
     bar_w = 0.28
     x_centers = []
@@ -544,6 +564,8 @@ def plot_runtime_bars(
         x_cur += 0.42
 
     ax.set_yscale("log")
+    y_bot, y_top = ax.get_ylim()
+    ax.set_ylim(min(1.0, max(y_bot, 0.1)), max(y_top * 3.2, (tesseract_us_per_round_d15 or 100.0) * 3.2))
     ax.set_xticks(x_centers)
     ax.set_xticklabels(x_labels, fontsize=8.6)
     ax.set_ylabel(r"Runtime ($\mu$s / round)")
@@ -570,36 +592,54 @@ def plot_ablation_comparison(
     records: Iterable[dict],
     out_stem: Path,
     *,
-    title: str = "Internal Ablation: LER per round vs. end-to-end runtime",
+    title: str = "Internal Ablations (Strictly Separate from Main Comparison)",
 ) -> tuple[Path, Path]:
-    """Plot internal architecture / handoff / representation ablations strictly separate from main plots."""
+    """Plot internal representation / architecture / handoff ablations split cleanly by regime."""
     mpl, plt, _ = _apply_paper_style()
-    fig, ax = plt.subplots(figsize=(7.6, 4.3), constrained_layout=True)
-
     ab_recs = [r for r in records if r.get("category") == "ablation"]
-    palette = ["#1f77b4", "#0b8a5f", "#d55e00", "#8172b3", "#a81c22", "#595959"]
-    markers = ["o", "s", "D", "^", "v", "*"]
-    for idx, rec in enumerate(ab_recs):
-        col = palette[idx % len(palette)]
-        mk = markers[idx % len(markers)]
-        x = float(rec["timing_us_per_round"]["total"])
-        ler = float(rec["per_round_ler"])
-        lo, hi = float(rec["per_round_ci95"][0]), float(rec["per_round_ci95"][1])
-        if rec["failures"] == 0:
-            ax.errorbar([x], [hi], yerr=[[hi * 0.45], [0.0]], uplims=True, fmt="v",
-                        color=col, markersize=6.5, capsize=3.0, label=rec["label"])
-        else:
-            ax.errorbar([x], [ler], yerr=[[max(0.0, ler - lo)], [max(0.0, hi - ler)]],
-                        fmt=mk, color=col, markersize=6.5, capsize=3.0, label=rec["label"])
+    probs = sorted({round(float(r["probability"]), 5) for r in ab_recs})
+    if not probs:
+        fig, ax = plt.subplots(figsize=(7.6, 4.3), constrained_layout=True)
+        return _save_pair(fig, out_stem)
 
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.xaxis.set_major_formatter(mpl.ticker.ScalarFormatter())
-    ax.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
-    ax.set_xlabel(r"End-to-end decoding runtime ($\mu$s / round)")
-    ax.set_ylabel("Logical error rate per round (95% Clopper-Pearson CI)")
-    ax.set_title(title, fontweight="bold", pad=8)
-    ax.grid(True, which="major", alpha=0.65)
-    ax.grid(True, which="minor", alpha=0.22, linestyle=":")
-    ax.legend(loc="best", fontsize=7.6)
+    fig, axes = plt.subplots(1, len(probs), figsize=(5.2 * len(probs), 4.2), constrained_layout=True)
+    if len(probs) == 1:
+        axes = [axes]
+
+    palette = ["#0b8a5f", "#1f77b4", "#d55e00", "#8172b3", "#a81c22", "#595959"]
+    markers = ["s", "o", "D", "^", "v", "*"]
+    for ax, p_val in zip(axes, probs):
+        sub = sorted(
+            [r for r in ab_recs if math.isclose(float(r["probability"]), p_val, rel_tol=1e-6)],
+            key=lambda r: (r["distance"], r["timing_us_per_round"]["total"]),
+        )
+        for idx, rec in enumerate(sub):
+            col = palette[idx % len(palette)]
+            mk = markers[idx % len(markers)]
+            x = float(rec["timing_us_per_round"]["total"])
+            ler = float(rec["per_round_ler"])
+            lo, hi = float(rec["per_round_ci95"][0]), float(rec["per_round_ci95"][1])
+            if rec["failures"] == 0:
+                ax.errorbar([x], [hi], yerr=[[hi * 0.45], [0.0]], uplims=True, fmt="v",
+                            color=col, markersize=6.5, capsize=3.0, label=rec["label"])
+            else:
+                ax.errorbar([x], [ler], yerr=[[max(0.0, ler - lo)], [max(0.0, hi - ler)]],
+                            fmt=mk, color=col, markersize=6.5, capsize=3.0, label=rec["label"])
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        x_lo, x_hi = ax.get_xlim()
+        x_lo_new, x_hi_new = x_lo * 0.75, x_hi * 1.35
+        ax.set_xlim(x_lo_new, x_hi_new)
+        if x_hi_new / max(x_lo_new, 1e-12) < 5.0:
+            ax.xaxis.set_major_locator(mpl.ticker.LogLocator(base=10.0, subs=(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0)))
+        ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.xaxis.set_minor_formatter(mpl.ticker.NullFormatter())
+        ax.set_xlabel(r"End-to-end decoding runtime ($\mu$s / round)")
+        ax.set_ylabel("Logical error rate / round (95% CI)")
+        ax.set_title(f"p = {p_val:g} (lower-left is better)", pad=6)
+        ax.grid(True, which="major", alpha=0.65)
+        ax.grid(True, which="minor", alpha=0.22, linestyle=":")
+        ax.legend(loc="best", fontsize=7.0)
+
+    fig.suptitle(title, fontsize=10.5, fontweight="bold")
     return _save_pair(fig, out_stem)

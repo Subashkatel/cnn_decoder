@@ -906,7 +906,7 @@ class TritonSoftPriorRelayBP:
         if ensemble_k > 1 and active_orig.numel() > 0:
             b_rem = active_orig.numel()
             best_energy = torch.full((b_rem,), float("inf"), dtype=torch.float32, device=self.device)
-            best_hx = torch.zeros((self.num_vars, b_rem), dtype=torch.uint8, device=self.device)
+            best_hx = last_hard_x.clone() if last_hard_x is not None else torch.zeros((self.num_vars, b_rem), dtype=torch.uint8, device=self.device)
             best_solved = torch.zeros((b_rem,), dtype=torch.bool, device=self.device)
             best_it = torch.full((b_rem,), relay_iter, dtype=torch.int32, device=self.device)
             base_m = m_post.clone()
