@@ -149,14 +149,9 @@ def save_checkpoint(path: Path, model, optimizer, step: int, configuration: dict
     temporary_path.replace(path)
 
 
-def read_checkpoint(path: Path, configuration: dict | None, device,
-                    *, checkpoint_format: CheckpointFormat | None = None) -> dict:
-    """Validate labels/layout and any supplied settings before returning saved state.
-
-    An explicit format allows configuration discovery for self-contained resume.
-    Passing a configuration additionally requires exact agreement with it.
-    """
-    checkpoint = torch.load(path, map_location=device, weights_only=True)
+def validate_checkpoint(checkpoint: dict, configuration: dict | None,
+                        *, checkpoint_format: CheckpointFormat | None = None) -> dict:
+    """Validate labels/layout and any supplied settings on an already-loaded checkpoint."""
     expected_format = expected_checkpoint_format(configuration, checkpoint_format)
     if checkpoint.get("training_schema") != expected_format.training_schema:
         raise ValueError("Checkpoint training schema differs from the current labels")
@@ -172,6 +167,17 @@ def read_checkpoint(path: Path, configuration: dict | None, device,
     if saved_configuration.get("ema_decay", 0) > 0 and "inference_model" not in checkpoint:
         raise ValueError("EMA checkpoint is missing its inference weights")
     return checkpoint
+
+
+def read_checkpoint(path: Path, configuration: dict | None, device,
+                    *, checkpoint_format: CheckpointFormat | None = None) -> dict:
+    """Validate labels/layout and any supplied settings before returning saved state.
+
+    An explicit format allows configuration discovery for self-contained resume.
+    Passing a configuration additionally requires exact agreement with it.
+    """
+    checkpoint = torch.load(path, map_location=device, weights_only=True)
+    return validate_checkpoint(checkpoint, configuration, checkpoint_format=checkpoint_format)
 
 
 def load_model_weights(path: Path, model, configuration: dict, device,

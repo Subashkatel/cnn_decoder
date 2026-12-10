@@ -7,3 +7,5 @@ scipy==1.17.0
 ldpc==2.3.9
 sinter==1.15.0
 pymatching==2.3.1
+# Optional for publication figure generation (training_data.planar_488.jobs.plot_results):
+# matplotlib>=3.8

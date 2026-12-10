@@ -11,6 +11,7 @@ import numpy as np
 import stim
 import torch
 
+from training_data.budget import RunBudget
 from training_data.paths import PACKAGE_ROOT, PROJECT_ROOT
 from training_data.planar_488.dependencies import NVIDIA_PREDECODER_SOURCE, NOAH_SOURCE_DIRECTORY
 from training_data.planar_488.learning import batch_tensors
@@ -122,12 +123,16 @@ def environment_record(device=None) -> dict:
     Inspecting CUDA device properties initializes its context before callers
     reset memory counters. CPU evaluation never probes for a GPU.
     """
-    revision = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    try:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        code_revision = revision.stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        code_revision = "unknown"
     source_hashes = {}
     source_candidates = PACKAGE_ROOT.rglob("*.py")
     source_paths = sorted(source_candidates)
@@ -145,7 +150,7 @@ def environment_record(device=None) -> dict:
         "stim": stim.__version__,
         "torch": torch.__version__,
         "cuda_runtime": torch.version.cuda,
-        "code_revision": revision.stdout.strip(),
+        "code_revision": code_revision,
         "source_sha256": source_hashes,
         "noah_source_sha256": source_tree_hash(NOAH_SOURCE_DIRECTORY),
         "nvidia_model_sha256": file_hash(NVIDIA_PREDECODER_SOURCE),

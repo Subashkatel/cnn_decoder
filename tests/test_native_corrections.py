@@ -1,13 +1,20 @@
 """Native record corrections preserve complete detector and logical effects."""
 
 from itertools import product
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
 
+from training_data.planar_488.code import build_code
 from training_data.planar_488.evaluation import correction_effect
 from training_data.planar_488.generator import build_training_case
-from training_data.planar_488.native_corrections import NativeCorrectionLayout
+from training_data.planar_488.native_corrections import (
+    NativeCorrectionLayout,
+    NativeInputChannel,
+    place_records,
+)
+from training_data.planar_488.tensors import build_layout
 
 
 class NativeCorrectionTests(unittest.TestCase):
@@ -78,6 +85,93 @@ class NativeCorrectionTests(unittest.TestCase):
         probabilities = np.full((1, *layout.target_mask.shape), .25)
         with self.assertRaisesRegex(ValueError, "binary corrections"):
             layout.correction_effect(probabilities)
+
+    def test_place_records_channels_6_and_7_are_invariant_in_bulk_across_distances(self):
+        """Interior record placements (both anchor occupancy and local ancilla->anchor offsets) stay invariant across d=7..23."""
+        cases = {}
+        for d in (7, 11, 15, 19, 23):
+            code = build_code(d)
+            cases[d] = SimpleNamespace(code=code, layout=build_layout(code))
+        ref_case = cases[23]
+        ref_sites = set(ref_case.layout.data_sites)
+        for phase in (0, 1):
+            grids = {}
+            offset_maps = {}
+            for d, case in cases.items():
+                placements, max_off = place_records(case, phase, deterministic_tie_break=True)
+                self.assertLessEqual(max_off, 1.0)
+                h, w = case.layout.shape
+                g6 = np.zeros((h, w), dtype=np.int8)
+                g7 = np.zeros((h, w), dtype=np.int8)
+                measurement_order = [
+                    t.value for ins in case.code.cycles[phase]
+                    if ins.name == "M" for t in ins.targets_copy()
+                ]
+                coords = case.code.geometry["qubit_coords"]
+                x0 = min(p[0] for p in coords)
+                y0 = min(p[1] for p in coords)
+                by_site = {}
+                for rec, (_, pres, row, col) in placements.items():
+                    anc_idx = measurement_order[rec] - case.code.data_count
+                    ax, ay = case.code.geometry["ancilla_coords"][anc_idx]
+                    rel = (round((ay - y0) / 2.0 - row, 4), round((ax - x0) - col, 4))
+                    by_site[(int(pres), row, col)] = rel
+                    if pres == NativeInputChannel.RECORD_X_AND_FLAG_PRESENT:
+                        g6[row, col] = 1
+                    else:
+                        g7[row, col] = 1
+                grids[d] = (g6, g7)
+                offset_maps[d] = by_site
+            ref6, ref7 = grids[23]
+            ref_offsets = offset_maps[23]
+            for d in (7, 11, 15, 19):
+                cd = cases[d]
+                h, w = cd.layout.shape
+                ds_d = set(cd.layout.data_sites)
+                shift = None
+                for dr in range(0, 16):
+                    for dc in range(0, 16):
+                        if all((r + dr, c + dc) in ref_sites for r, c in cd.layout.data_sites):
+                            shift = (dr, dc)
+                            break
+                    if shift is not None:
+                        break
+                self.assertIsNotNone(shift, f"Could not align d={d} onto d=23")
+                dr, dc = shift
+                g6_d, g7_d = grids[d]
+                off_d = offset_maps[d]
+                checked = 0
+                for r, c in cd.layout.data_sites:
+                    if 3 <= r < h - 3 and 3 <= c < w - 3 and all(
+                        (r + ar, c + ac) in ds_d for ar in (-1, 0, 1) for ac in (-1, 0, 1)
+                    ):
+                        checked += 1
+                        self.assertEqual(
+                            int(g6_d[r, c]), int(ref6[r + dr, c + dc]),
+                            f"ch6 mismatch phase={phase} d={d} at ({r},{c})",
+                        )
+                        self.assertEqual(
+                            int(g7_d[r, c]), int(ref7[r + dr, c + dc]),
+                            f"ch7 mismatch phase={phase} d={d} at ({r},{c})",
+                        )
+                        for pres in (
+                            int(NativeInputChannel.RECORD_X_AND_FLAG_PRESENT),
+                            int(NativeInputChannel.RECORD_Z_PRESENT),
+                        ):
+                            self.assertEqual(
+                                off_d.get((pres, r, c)),
+                                ref_offsets.get((pres, r + dr, c + dc)),
+                                f"record-to-anchor offset mismatch phase={phase} d={d} pres={pres} at ({r},{c})",
+                            )
+                if d >= 11:
+                    self.assertGreater(checked, 0)
+            # Also verify d=7 legacy vs deterministic mode both return complete valid bijections
+            leg7, off_leg7 = place_records(cases[7], phase, deterministic_tie_break=False)
+            det7, off_det7 = place_records(cases[7], phase, deterministic_tie_break=True)
+            self.assertEqual(len(leg7), cases[7].code.ancilla_count)
+            self.assertEqual(len(det7), cases[7].code.ancilla_count)
+            self.assertLessEqual(off_leg7, 1.0)
+            self.assertLessEqual(off_det7, 1.0)
 
 
 if __name__ == "__main__":

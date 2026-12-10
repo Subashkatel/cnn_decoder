@@ -24,15 +24,19 @@ from training_data.planar_488.jobs.atomic_configuration import (
     atomic_checkpoint_format,
 )
 from training_data.planar_488.jobs.runtime import configure_precision
-from training_data.planar_488.learning import read_checkpoint, require_finite
+from training_data.planar_488.learning import require_finite, validate_checkpoint
+from training_data.planar_488.native_corrections import (
+    DETERMINISTIC_RECORD_PLACEMENT,
+    LEGACY_RECORD_PLACEMENT,
+)
 
 
 def read_atomic_checkpoint(checkpoint, expected_configuration=None, device="cpu"):
-    """Load any supported atomic checkpoint while enforcing its exact target/embedding format."""
-    raw = torch.load(checkpoint, map_location=device, weights_only=False)
-    return read_checkpoint(
-        checkpoint, expected_configuration, device,
-        checkpoint_format=atomic_checkpoint_format(raw.get("embedding")),
+    """Load any supported atomic checkpoint once (weights_only=True) and validate its format."""
+    saved = torch.load(checkpoint, map_location=device, weights_only=True)
+    return validate_checkpoint(
+        saved, expected_configuration,
+        checkpoint_format=atomic_checkpoint_format(saved.get("embedding")),
     )
 
 
@@ -77,15 +81,22 @@ class AtomicPrediction:
 
 
 @torch.no_grad()
-def atomic_class_probabilities(model, action_map, detectors):
-    """Encode observed detectors and gather probabilities from an inference model."""
+def atomic_class_logits(model, action_map, detectors):
+    """Encode observed detectors and gather raw valid-class logits from an inference model."""
     observed = torch.as_tensor(detectors, device=action_map.device)
     inputs = action_map.encode_inputs(observed)
     dense_logits = model(inputs)
     valid_logits = action_map.read_logits(dense_logits)
     require_finite(valid_logits, "atomic inference logits")
-    probabilities = torch.sigmoid(valid_logits.float())
-    return observed.bool(), probabilities
+    return observed.bool(), valid_logits.float()
+
+
+@torch.no_grad()
+def atomic_class_probabilities(model, action_map, detectors):
+    """Encode observed detectors and gather probabilities from an inference model."""
+    observed, valid_logits = atomic_class_logits(model, action_map, detectors)
+    probabilities = torch.sigmoid(valid_logits)
+    return observed, probabilities
 
 
 @torch.no_grad()
@@ -155,6 +166,9 @@ class AtomicPredecoder:
         settings = dict(saved["configuration"])
         expected_cases = settings.pop("atomic_cases", None)
         expected_palette_sha = settings.pop("template_palette_sha256", None)
+        record_placement = settings.pop("record_placement", LEGACY_RECORD_PLACEMENT)
+        for meta_key in ("distances", "distance_weights", "training_probabilities", "probability_weights"):
+            settings.pop(meta_key, None)
         settings.setdefault("embedding", saved.get("embedding", ATOMIC_EMBEDDING))
         configuration = AtomicTrainingConfiguration(**settings)
         saved_palette = saved.get("template_palette")
@@ -178,11 +192,17 @@ class AtomicPredecoder:
                     embedding=ATOMIC_COLORED_EMBEDDING,
                     template_slot_map=template_slot,
                     output_slots=slot_count,
+                    record_placement=record_placement,
                 )
             else:
                 require_compatible_palette(saved_palette, cases)
+                expected_det = record_placement == DETERMINISTIC_RECORD_PLACEMENT
+                if any(c.input_layout.deterministic_tie_break != expected_det for c in cases):
+                    raise ValueError(
+                        f"Supplied cases record_placement does not match checkpoint ({record_placement})"
+                    )
             model = build_atomic_predecoder(
-                cases[0].physical_case.distance, cases[0].physical_case.rounds,
+                cases[0].physical_case.code.distance, cases[0].physical_case.rounds,
                 slot_count, head_priors=None, model_profile=configuration.model_profile,
             )
         else:
@@ -198,6 +218,7 @@ class AtomicPredecoder:
                 cases = build_atomic_training_cases(
                     configuration.distance, configuration.rounds, configuration.training_probability,
                     embedding=configuration.embedding,
+                    record_placement=record_placement,
                 )
                 if case_fingerprints(cases) != expected_cases:
                     raise ValueError("Checkpoint physical responses or atomic class markers changed")
@@ -213,6 +234,24 @@ class AtomicPredecoder:
         configure_precision(tf32=configuration.tf32)
         return cls(model, cases, device, inference_precision=inference_precision)
 
+    def _action_map(self, *, basis, start_phase):
+        identity = (basis, start_phase)
+        if identity not in self.actions:
+            raise ValueError("Unknown memory basis or starting phase")
+        return self.actions[identity]
+
+    @torch.no_grad()
+    def predict_logits(self, detectors, *, basis, start_phase):
+        """Return (observed_bool, valid_class_logits) for soft-prior downstream decoders."""
+        action_map = self._action_map(basis=basis, start_phase=start_phase)
+        return atomic_class_logits(self.model, action_map, detectors)
+
+    @torch.no_grad()
+    def predict_probabilities(self, detectors, *, basis, start_phase):
+        """Return (observed_bool, valid_class_probabilities) for soft-prior downstream decoders."""
+        action_map = self._action_map(basis=basis, start_phase=start_phase)
+        return atomic_class_probabilities(self.model, action_map, detectors)
+
     @torch.no_grad()
     def predict_batch(self, detectors, *, basis, start_phase, threshold):
         """Apply a caller's fixed policy to one bounded batch without source or truth labels.
@@ -221,9 +260,6 @@ class AtomicPredecoder:
         does not select a threshold or certify a model's logical accuracy.
         A threshold of one explicitly abstains from every neural correction.
         """
-        identity = (basis, start_phase)
-        if identity not in self.actions:
-            raise ValueError("Unknown memory basis or starting phase")
-        action_map = self.actions[identity]
+        action_map = self._action_map(basis=basis, start_phase=start_phase)
         observed, probabilities = atomic_class_probabilities(self.model, action_map, detectors)
         return apply_atomic_threshold(action_map, observed, probabilities, threshold)

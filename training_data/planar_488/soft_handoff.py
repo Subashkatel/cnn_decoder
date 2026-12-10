@@ -1,7 +1,9 @@
-"""Soft-prior LLR handoff, empirical residual DEM reweighting, and GPU Soft-Prior BP.
+"""Soft-prior LLR handoff and empirical residual DEM reweighting.
 
 Supports both the complete-class atomic pipeline and the v5 compact-anchor
 (spatial/temporal four-head) pipeline without changing the Stim DEM contract.
+GPU belief propagation and unified OSD-CS live in `triton_bp.py`, `fast_osd.py`,
+and `unified_decoder.py`.
 """
 
 from dataclasses import dataclass
@@ -67,18 +69,18 @@ def v5_heads_to_dem_columns(case, matrices: FaultMatrices) -> V5DemHeadMap:
     height, width = case.layout.shape
     mask = np.zeros((len(TargetChannel), boundaries, height, width), dtype=bool)
     spatial_defined = defined_spatial_targets(case.basis, boundaries)
-    face_present = np.zeros((boundaries, 2, case.code.face_count), dtype=bool)
+    face_present = np.zeros((2, boundaries, case.code.face_count), dtype=bool)
     for descriptor in case.descriptors:
         if descriptor["kind"] == "face":
             axis = 0 if descriptor["basis"] == "X" else 1
-            face_present[descriptor["round"], axis, descriptor["face"]] = True
+            face_present[axis, descriptor["round"], descriptor["face"]] = True
     temporal_defined = defined_temporal_targets(face_present)
     for row, column in case.layout.data_sites:
         mask[TargetChannel.Z_ERROR_DIFFERENCE, :, row, column] = spatial_defined[:, 1]
         mask[TargetChannel.X_ERROR_DIFFERENCE, :, row, column] = spatial_defined[:, 0]
     for face_index, (row, column) in enumerate(case.layout.face_sites):
-        mask[TargetChannel.X_TEMPORAL_RESIDUAL, :, row, column] = temporal_defined[:, 0, face_index]
-        mask[TargetChannel.Z_TEMPORAL_RESIDUAL, :, row, column] = temporal_defined[:, 1, face_index]
+        mask[TargetChannel.X_TEMPORAL_RESIDUAL, :, row, column] = temporal_defined[0, :, face_index]
+        mask[TargetChannel.Z_TEMPORAL_RESIDUAL, :, row, column] = temporal_defined[1, :, face_index]
 
     active_positions = np.argwhere(mask)
     if len(active_positions) == 0:
@@ -190,193 +192,48 @@ def decode_bplsd_soft_priors(
     logical = np.zeros((shot_count, cleanup.dem.num_observables), dtype=bool)
     unreliable = np.zeros(shot_count, dtype=bool)
     converged = 0
+    active_converged = 0
     total_iterations = 0
     active_shots = 0
     detectors_matrix = cleanup.matrices.detectors
     logical_matrix = cleanup.matrices.logical
 
-    for index in range(shot_count):
-        if complete_mask is not None and complete_mask[index]:
-            logical[index] = complete_logical[index]
-            converged += 1
-            continue
-        syndrome = syndromes_u8[index]
-        if not syndrome.any():
-            converged += 1
-            continue
-        if cleanup.decoder is None:
-            unreliable[index] = True
-            continue
-        active_shots += 1
-        cleanup.decoder.update_channel_probs(probs[index])
-        estimated = cleanup.decoder.decode(syndrome)
-        if cleanup.decoder.converge:
-            converged += 1
-        total_iterations += int(cleanup.decoder.iter)
-        reconstructed = (detectors_matrix @ estimated) % 2
-        valid = np.array_equal(reconstructed, syndrome)
-        logical[index] = ((logical_matrix @ estimated) % 2).astype(bool)
-        unreliable[index] = not valid
-
-    if cleanup.decoder is not None:
-        cleanup.decoder.update_channel_probs(cleanup.matrices.probabilities.tolist())
+    try:
+        for index in range(shot_count):
+            if complete_mask is not None and complete_mask[index]:
+                logical[index] = complete_logical[index]
+                converged += 1
+                continue
+            syndrome = syndromes_u8[index]
+            if not syndrome.any():
+                converged += 1
+                continue
+            if cleanup.decoder is None:
+                unreliable[index] = True
+                continue
+            active_shots += 1
+            cleanup.decoder.update_channel_probs(probs[index])
+            estimated = cleanup.decoder.decode(syndrome)
+            if cleanup.decoder.converge:
+                converged += 1
+                active_converged += 1
+            total_iterations += int(cleanup.decoder.iter)
+            reconstructed = (detectors_matrix @ estimated) % 2
+            valid = np.array_equal(reconstructed, syndrome)
+            logical[index] = ((logical_matrix @ estimated) % 2).astype(bool)
+            unreliable[index] = not valid
+    finally:
+        if cleanup.decoder is not None:
+            cleanup.decoder.update_channel_probs(cleanup.matrices.probabilities.tolist())
 
     diagnostics = {
         "shots": shot_count,
         "active_shots": active_shots,
         "converged": converged,
+        "active_converged": active_converged,
         "convergence_fraction": converged / max(1, shot_count),
+        "active_convergence_fraction": active_converged / max(1, active_shots),
         "mean_iterations_active": total_iterations / max(1, active_shots),
     }
     return CleanupPredictions(logical=logical, unreliable=unreliable), diagnostics
 
-
-class GpuSoftPriorBP:
-    """Vectorized PyTorch Normalized Min-Sum BP with per-shot variable LLRs and early exit."""
-
-    def __init__(
-        self,
-        matrices: FaultMatrices,
-        device,
-        *,
-        scale: float = 0.625,
-        damping: float = 0.2,
-        clip: float = 25.0,
-        dtype: torch.dtype = torch.float32,
-    ):
-        self.device = torch.device(device)
-        self.scale = float(scale)
-        self.damping = float(damping)
-        self.clip = float(clip)
-        self.dtype = dtype
-        detectors_coo = matrices.detectors.tocoo()
-        logical_coo = matrices.logical.tocoo()
-        self.num_checks = detectors_coo.shape[0]
-        self.num_vars = detectors_coo.shape[1]
-        self.num_obs = logical_coo.shape[0]
-        self.edge_check = torch.as_tensor(detectors_coo.row.astype(np.int64), device=self.device)
-        self.edge_var = torch.as_tensor(detectors_coo.col.astype(np.int64), device=self.device)
-        self.log_obs = torch.as_tensor(logical_coo.row.astype(np.int64), device=self.device)
-        self.log_var = torch.as_tensor(logical_coo.col.astype(np.int64), device=self.device)
-        base_llr = probabilities_to_llr(matrices.probabilities, eps=1e-7)
-        self.base_llr = torch.as_tensor(base_llr, dtype=torch.float32, device=self.device)
-
-    @torch.no_grad()
-    def decode_batch(
-        self,
-        syndromes: torch.Tensor,
-        llr_init: torch.Tensor,
-        *,
-        max_iter: int = 20,
-        check_interval: int = 1,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run batched Soft-Prior Normalized Min-Sum BP.
-
-        Args:
-            syndromes: (B, M) bool tensor on self.device.
-            llr_init: (N, B) float tensor of variable LLRs log((1-p)/p).
-            max_iter: Maximum flooding BP iterations.
-            check_interval: Check parity convergence and prune every k iterations.
-
-        Returns:
-            (converged (B,) bool, pred_logical (B, K) bool, iters_used (B,) int32).
-        """
-        batch_size = syndromes.shape[0]
-        checks = self.num_checks
-        variables = self.num_vars
-        observables = self.num_obs
-        device = self.device
-        msg_dtype = self.dtype
-        large_val = 1e4 if msg_dtype == torch.float16 else 1e9
-
-        converged = torch.zeros(batch_size, dtype=torch.bool, device=device)
-        pred_logical = torch.zeros((batch_size, observables), dtype=torch.bool, device=device)
-        iters_used = torch.full((batch_size,), max_iter, dtype=torch.int32, device=device)
-
-        has_syndrome = syndromes.any(dim=1)
-        converged[~has_syndrome] = True
-        iters_used[~has_syndrome] = 0
-        active = torch.nonzero(has_syndrome, as_tuple=False).squeeze(1)
-        if active.numel() == 0:
-            return converged, pred_logical, iters_used
-
-        syn_mb = syndromes[active].T.to(torch.int32).contiguous()
-        llr_nb = llr_init[:, active].to(msg_dtype).contiguous()
-        ec = self.edge_check
-        ev = self.edge_var
-
-        def _commit_solved(hard_x, iteration):
-            nonlocal active, syn_mb, llr_nb
-            rec = torch.zeros((checks, active.numel()), dtype=torch.int32, device=device)
-            rec.index_add_(0, ec, hard_x[ev])
-            ok = ((rec & 1) == syn_mb).all(dim=0)
-            if not ok.any():
-                return ok
-            done_pos = torch.nonzero(ok, as_tuple=False).squeeze(1)
-            done_orig = active[done_pos]
-            converged[done_orig] = True
-            iters_used[done_orig] = iteration
-            if self.log_var.numel():
-                x_done = hard_x[:, done_pos]
-                log_acc = torch.zeros((observables, done_pos.numel()), dtype=torch.int32, device=device)
-                log_acc.index_add_(0, self.log_obs, x_done[self.log_var])
-                pred_logical[done_orig] = (log_acc & 1).T.bool()
-            return ok
-
-        ok0 = _commit_solved((llr_nb < 0).to(torch.int32), 0)
-        if ok0.any():
-            keep = ~ok0
-            if not keep.any():
-                return converged, pred_logical, iters_used
-            active = active[keep]
-            syn_mb = syn_mb[:, keep].contiguous()
-            llr_nb = llr_nb[:, keep].contiguous()
-
-        v2c = llr_nb[ev].clamp(-self.clip, self.clip)
-        c2v = torch.zeros_like(v2c)
-
-        for iteration in range(1, max_iter + 1):
-            active_count = active.numel()
-            ec_exp = ec.unsqueeze(1).expand(-1, active_count)
-
-            is_neg = v2c < 0
-            neg_cnt = torch.zeros((checks, active_count), dtype=torch.int32, device=device)
-            neg_cnt.index_add_(0, ec, is_neg.to(torch.int32))
-            out_neg = ((neg_cnt + syn_mb) & 1)[ec].bool() ^ is_neg
-
-            abs_v = v2c.abs()
-            inf_buf = torch.full((checks, active_count), large_val, dtype=msg_dtype, device=device)
-            min1 = inf_buf.scatter_reduce(0, ec_exp, abs_v, reduce="amin", include_self=True)
-            is_min1 = abs_v == min1[ec]
-            min1_cnt = torch.zeros((checks, active_count), dtype=torch.int32, device=device)
-            min1_cnt.index_add_(0, ec, is_min1.to(torch.int32))
-            masked_abs = torch.where(is_min1, torch.tensor(large_val, dtype=msg_dtype, device=device), abs_v)
-            min2 = inf_buf.scatter_reduce(0, ec_exp, masked_abs, reduce="amin", include_self=True)
-
-            use_min2 = is_min1 & (min1_cnt[ec] == 1)
-            mag = torch.where(use_min2, min2[ec], min1[ec]) * self.scale
-            c2v_new = torch.where(out_neg, -mag, mag)
-            if self.damping > 0.0 and iteration > 1:
-                c2v = (1.0 - self.damping) * c2v_new + self.damping * c2v
-            else:
-                c2v = c2v_new
-
-            sum_c2v = torch.zeros((variables, active_count), dtype=msg_dtype, device=device)
-            sum_c2v.index_add_(0, ev, c2v)
-            post = llr_nb + sum_c2v
-
-            if iteration % check_interval == 0 or iteration == max_iter:
-                ok = _commit_solved((post < 0).to(torch.int32), iteration)
-                if ok.any():
-                    keep = ~ok
-                    if not keep.any():
-                        break
-                    active = active[keep]
-                    syn_mb = syn_mb[:, keep].contiguous()
-                    llr_nb = llr_nb[:, keep].contiguous()
-                    post = post[:, keep].contiguous()
-                    c2v = c2v[:, keep].contiguous()
-
-            v2c = (post[ev] - c2v).clamp(-self.clip, self.clip)
-
-        return converged, pred_logical, iters_used

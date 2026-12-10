@@ -20,7 +20,7 @@ export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
 TRAINING_PYTHON="${TRAINING_PYTHON:-$PWD/.venv/bin/python}"
 ATOMIC_TRAINING_OUTPUT="${ATOMIC_TRAINING_OUTPUT:-$PWD/.runtime/atomic/$SLURM_JOB_ID}"
-timeout --signal=TERM --kill-after=15s 2520s \
+timeout --signal=TERM --kill-after=30s 2640s \
     srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     -m training_data.planar_488.jobs.train_atomic \
     --output "$ATOMIC_TRAINING_OUTPUT" "$@"

@@ -11,17 +11,21 @@ from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
-import numpy as np
 from scipy.stats import beta as beta_dist
 from scipy.stats import binomtest
 
 
 def _require_matplotlib():
-    import matplotlib as mpl
-    import matplotlib.pyplot as plt
-    from matplotlib.patches import Patch
+    try:
+        import matplotlib as mpl
+        import matplotlib.pyplot as plt
+        from matplotlib.patches import Patch
+    except ImportError as exc:
+        raise ImportError(
+            "matplotlib is required to render figures (pip install matplotlib)"
+        ) from exc
 
     return mpl, plt, Patch
 
@@ -56,13 +60,15 @@ def clopper_pearson_per_round(
     *,
     alpha: float = 0.05,
 ) -> tuple[float, float, float]:
-    """Compute per-round LER l = 1 - (1 - P)^(1/r) and exact Clopper-Pearson bounds.
+    """Compute mod-2 per-round LER p_r = (1 - (1 - 2P)^(1/r)) / 2 and exact Clopper-Pearson bounds.
 
-    Returns (point_estimate, lower_bound, upper_bound). Uses exact two-sided
-    (1 - alpha) Clopper-Pearson bounds when failures > 0, and the exact
-    one-sided (1 - alpha) upper bound 1 - alpha^(1/shots) when failures == 0
-    (matching the 95% UB annotation). Uses -expm1(log1p(-p)/r) to avoid
-    catastrophic cancellation at ultra-low logical error rates.
+    Follows the standard QEC memory mod-2 parity convention used by Sinter,
+    Noah Shutty (arXiv:2609.21376), and NVIDIA (arXiv:2607.10058). Returns
+    (point_estimate, lower_bound, upper_bound), clamping P >= 0.5 cleanly to 0.5.
+    Uses exact two-sided (1 - alpha) Clopper-Pearson bounds when failures > 0,
+    and the exact one-sided (1 - alpha) upper bound 1 - alpha^(1/shots) when
+    failures == 0. Uses -0.5 * expm1(log1p(-2*p)/r) to avoid catastrophic
+    cancellation at ultra-low logical error rates.
     """
     if shots <= 0 or rounds <= 0:
         raise ValueError("shots and rounds must be positive")
@@ -84,9 +90,9 @@ def clopper_pearson_per_round(
     def _per_round(p: float) -> float:
         if p <= 0.0:
             return 0.0
-        if p >= 1.0:
-            return 1.0
-        return -math.expm1(math.log1p(-p) / rounds)
+        if p >= 0.5:
+            return 0.5
+        return -0.5 * math.expm1(math.log1p(-2.0 * p) / rounds)
 
     return _per_round(p_hat), _per_round(p_lo), _per_round(p_hi)
 
@@ -168,10 +174,9 @@ def load_ledger_records(source: Path) -> list[dict]:
         elif isinstance(data, dict):
             records.append(data)
     for rec in records:
-        if "per_round_ler" not in rec or "per_round_ci95" not in rec:
-            ler, lo, hi = clopper_pearson_per_round(rec["failures"], rec["shots"], rec["rounds"])
-            rec["per_round_ler"] = ler
-            rec["per_round_ci95"] = [lo, hi]
+        ler, lo, hi = clopper_pearson_per_round(rec["failures"], rec["shots"], rec["rounds"])
+        rec["per_round_ler"] = ler
+        rec["per_round_ci95"] = [lo, hi]
         if "physical_qubits_per_logical" not in rec:
             rec["physical_qubits_per_logical"] = physical_qubits_488(rec["distance"])
     return records
@@ -246,6 +251,7 @@ def _plot_series_with_zero_bounds(
     label: str,
     zorder: int = 6,
     zero_text_offset: tuple[int, int] = (6, 4),
+    annotate_zeros: bool = True,
 ) -> None:
     """Plot measured points with 95% Clopper-Pearson CIs; draw explicit upper-bound arrows for 0/N."""
     nz_x, nz_y, nz_lo, nz_hi = [], [], [], []
@@ -273,11 +279,12 @@ def _plot_series_with_zero_bounds(
             fmt="v", color=color, markersize=6.2, capsize=3.2, elinewidth=1.1,
             label=use_lbl, zorder=zorder + 1,
         )
-        ax.annotate(
-            f"0/{zshots:,}\n(95% UB)",
-            xy=(zx, zhi), xytext=zero_text_offset, textcoords="offset points",
-            fontsize=7.3, color=color, fontweight="bold",
-        )
+        if annotate_zeros:
+            ax.annotate(
+                f"0/{zshots:,}\n(95% UB)",
+                xy=(zx, zhi), xytext=zero_text_offset, textcoords="offset points",
+                fontsize=7.3, color=color, fontweight="bold",
+            )
 
 
 def plot_noah_qubit_scaling(
@@ -376,13 +383,16 @@ def plot_ler_vs_physical_error(
                 ax, [r["probability"] * 1e3 for r in bp], bp,
                 color=col, marker="o", linestyle="--",
                 label=f"d={d}: Standalone GPU BP", zorder=5,
+                annotate_zeros=not nn,
             )
         if nn:
             zs = " (zero-shot)" if any(r.get("zero_shot") for r in nn) else ""
+            z_off = (7, -14) if d == 15 else (7, 6)
             _plot_series_with_zero_bounds(
                 ax, [r["probability"] * 1e3 for r in nn], nn,
                 color=col, marker="s", linestyle="-",
                 label=f"d={d}: Ours + GPU BP{zs}", zorder=6,
+                zero_text_offset=z_off,
             )
 
     ax.set_xscale("log")
@@ -452,14 +462,22 @@ def plot_ler_vs_runtime(
             _plot_series_with_zero_bounds(
                 ax, xs, nn, color="#0b8a5f", marker="s", linestyle="-",
                 label=nn[-1].get("label", "Our Neural Pre-Decoder + GPU BP"), zorder=6,
-                zero_text_offset=(-24, 9),
+                annotate_zeros=False,
             )
             for x, r in zip(xs, nn):
                 y = float(r["per_round_ler"]) if r["failures"] > 0 else float(r["per_round_ci95"][1])
                 tag = f"d={r['distance']}*" if r.get("zero_shot") else f"d={r['distance']}"
-                off = (-34, -13) if r["failures"] == 0 else (5, -12)
-                ax.annotate(tag, xy=(x, y), xytext=off, textcoords="offset points",
-                            fontsize=7.5, color="#0b8a5f", fontweight="bold")
+                if r["failures"] == 0:
+                    if r["distance"] == 15:
+                        ax.annotate(f"{tag}\n0/{r['shots']:,} UB", xy=(x, y), xytext=(-14, -36),
+                                    textcoords="offset points", fontsize=7.0, color="#0b8a5f", fontweight="bold")
+                    else:
+                        ax.annotate(f"{tag}\n0/{r['shots']:,} UB", xy=(x, y), xytext=(-38, 8),
+                                    textcoords="offset points", fontsize=7.0, color="#0b8a5f", fontweight="bold")
+                else:
+                    off = (-24, -10) if r["distance"] == 11 else (5, -12)
+                    ax.annotate(tag, xy=(x, y), xytext=off, textcoords="offset points",
+                                fontsize=7.5, color="#0b8a5f", fontweight="bold")
 
         if math.isclose(p_val, 0.001, rel_tol=1e-6) and noah_d15 is not None and tesseract_us_per_round_d15:
             y = noah_d15["logical_error_rate_per_round_per_logical"]
@@ -532,8 +550,9 @@ def plot_runtime_bars(
             t = nn[0]["timing_us_per_round"]
             nn_u = float(t.get("nn", 0.0))
             bp_u = float(t.get("soft_bp", 0.0))
-            jobs_u = float(t.get("jobs", 0.0))
-            tot_u = float(t.get("total", nn_u + bp_u + jobs_u))
+            osd_u = float(t.get("osd", t.get("jobs", 0.0)))
+            is_osd = "osd" in t
+            tot_u = float(t.get("total", nn_u + bp_u + osd_u))
             bottom = 0.0
             if nn_u > 0:
                 ax.bar(x_cur, nn_u, width=bar_w, bottom=bottom, color="#0b8a5f", edgecolor="#222222", linewidth=0.7, zorder=3)
@@ -543,10 +562,10 @@ def plot_runtime_bars(
                 ax.bar(x_cur, bp_u, width=bar_w, bottom=bottom, color="#e67e22", edgecolor="#222222", linewidth=0.7, zorder=3)
                 used_soft = True
                 bottom += bp_u
-            if jobs_u > 0:
-                ax.bar(x_cur, jobs_u, width=bar_w, bottom=bottom, color="#c8c8c8", edgecolor="#222222", linewidth=0.7, zorder=3)
-                used_jobs = True
-                bottom += jobs_u
+            if osd_u > 0:
+                ax.bar(x_cur, osd_u, width=bar_w, bottom=bottom, color="#c8c8c8", edgecolor="#222222", linewidth=0.7, zorder=3)
+                used_jobs = "osd" if is_osd else "jobs"
+                bottom += osd_u
             if raw_tot is not None and tot_u > 0:
                 spd = raw_tot / tot_u
                 ax.text(x_cur, tot_u * 1.15, f"{spd:.2f}x", ha="center", va="bottom",
@@ -578,9 +597,10 @@ def plot_runtime_bars(
     if used_nn:
         handles.append(Patch(facecolor="#0b8a5f", edgecolor="#222222", label="CNN pre-decoder (GPU)"))
     if used_soft:
-        handles.append(Patch(facecolor="#e67e22", edgecolor="#222222", label="Fused GPU Soft-Prior Relay-BP"))
+        handles.append(Patch(facecolor="#e67e22", edgecolor="#222222", label="Unified GPU Soft-Prior BP"))
     if used_jobs:
-        handles.append(Patch(facecolor="#c8c8c8", edgecolor="#222222", label="CUDA-Q JOBS fallback (GPU)"))
+        lbl = "Unified GPU OSD-CS" if used_jobs == "osd" else "CUDA-Q JOBS fallback (GPU)"
+        handles.append(Patch(facecolor="#c8c8c8", edgecolor="#222222", label=lbl))
     if used_tess:
         handles.append(Patch(facecolor="#a81c22", edgecolor="#222222", label="Noah paper: Tesseract (CPU)"))
     if handles:

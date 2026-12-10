@@ -119,8 +119,8 @@ the prediction for the original history is `l XOR logical_correction`.
 Score that result against the original logical truth and retain cleanup's
 reliability flags. Checkpoint loading binds the model to its physical effects,
 native input geometry and class-marker order through
-[`atomic_identity.py`](atomic_identity.py). The native four-head workers use
-their own checkpoint and comparison formats.
+[`atomic_identity.py`](atomic_identity.py). The v5 deferred round-local
+workers use their own checkpoint and comparison formats.
 
 The [atomic comparison commands](../../README.md#select-and-test-complete-fault-classes)
 prepare one shared physical cohort for multiple models, select on validation
@@ -153,9 +153,19 @@ circuit-noise model, so equal `p` values do not imply equal training conditions.
    [`atomic_model.py`](atomic_model.py), [`atomic_inference.py`](atomic_inference.py),
    [`jobs/train_atomic.py`](jobs/train_atomic.py), [`jobs/prepare_atomic_comparison.py`](jobs/prepare_atomic_comparison.py),
    and [`jobs/compare_atomic.py`](jobs/compare_atomic.py).
-4. **Soft-prior GPU BP and fast inference:** [`soft_handoff.py`](soft_handoff.py),
-   [`triton_bp.py`](triton_bp.py), [`fast_inference.py`](fast_inference.py), and
-   [`nvidia_cleanup.py`](nvidia_cleanup.py).
+4. **Unified 2-component GPU decoder (`3D CNN -> Soft-Prior BP + OSD-CS`):**
+   [`soft_handoff.py`](soft_handoff.py), [`triton_bp.py`](triton_bp.py),
+   [`fast_osd.py`](fast_osd.py), [`unified_decoder.py`](unified_decoder.py),
+   [`fast_inference.py`](fast_inference.py), and [`nvidia_cleanup.py`](nvidia_cleanup.py).
+   Collaborators can reproduce our full universal multi-distance workflow in three
+   commands without touching `.runtime/`:
+   - **Train one universal multi-`d`, multi-`p` model:**
+     `python -m training_data.planar_488.jobs.train_atomic --output <ckpt_dir> --model-profile cascade_rf13_ln --distances 7 11 15 --probabilities 0.001 0.002 0.003 0.004 --bf16 --compile`
+   - **Evaluate & export `LedgerRecord` JSONs (including zero-shot `d = 19`):**
+     `python -m training_data.planar_488.jobs.compare_atomic --mode unified --checkpoint <ckpt_dir>/best.pt --distances 7 11 15 19 --probabilities 0.001 0.002 0.003 0.004 --shots 65536 16384 8192 4096 --split final_test --output <eval_dir>`
+     (and optionally `--mode cudaq_reference --output <eval_dir>` in the GPU cleanup venv for matched standalone CUDA-Q `bp10-minllr-jobs-draw4` comparison).
+   - **Generate publication PNG + PDF figures:**
+     `python -m training_data.planar_488.jobs.plot_results --ledger <eval_dir>/ledger --out <eval_dir>/figures`
 5. **v5 deferred round-local pipeline:** [`trajectory.py`](trajectory.py),
    [`targets.py`](targets.py), [`tensors.py`](tensors.py), [`jobs/train.py`](jobs/train.py),
    [`jobs/prepare_comparison.py`](jobs/prepare_comparison.py), and [`jobs/compare.py`](jobs/compare.py).
@@ -296,8 +306,8 @@ rows above that size. This bounds the large table allocation during multi-case
 setup while preserving the same source draws and detector/logical effects.
 Sparse storage is a memory tradeoff and can run more slowly. To choose storage
 explicitly, pass `response_storage="dense"` or `response_storage="sparse"` to
-`GpuNoiseSampler` or `GpuNativeSampler`. `response_storage_record()` on the
-physical sampler reports the selected format and table bytes. Native training
+`GpuNoiseSampler` or `GpuAtomicSampler`. `response_storage_record()` on the
+physical sampler reports the selected format and table bytes. Atomic training
 and comparison reports record these choices; model and checkpoint semantics
 stay the same. CPU response and target compilation still runs during setup.
 
@@ -312,7 +322,7 @@ pipeline (below).
 The pipeline is native 4.8.8 detectors, neural pre-decoder, residual detectors,
 then the selected cleanup decoder. The pilot launcher below uses Tesseract.
 The compact comparison loop also supports BP+LSD and optional NVIDIA GPU
-cleanup; see the [project setup guide](../../README.md#older-round-local-tools).
+cleanup; see the [project setup guide](../../README.md#deferred-round-local-v5-and-round-local-tools).
 
 ```bash
 python scripts/submit_planar_pilot.py

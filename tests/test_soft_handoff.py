@@ -8,8 +8,9 @@ import torch
 from training_data.planar_488.atomic_layout import ATOMIC_COLORED_EMBEDDING
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.bp_cleanup import BpLsdCleanup, fault_matrices
+from training_data.planar_488.channels import TargetChannel
+from training_data.planar_488.fast_osd import FastGpuJobsOSD
 from training_data.planar_488.soft_handoff import (
-    GpuSoftPriorBP,
     atomic_class_to_dem_columns,
     blend_dem_llrs,
     decode_bplsd_soft_priors,
@@ -18,6 +19,7 @@ from training_data.planar_488.soft_handoff import (
     probabilities_to_llr,
     v5_heads_to_dem_columns,
 )
+from training_data.planar_488.unified_decoder import UnifiedDecoderConfig, UnifiedSoftPriorDecoder
 
 
 class SoftHandoffTests(unittest.TestCase):
@@ -39,6 +41,11 @@ class SoftHandoffTests(unittest.TestCase):
         self.assertGreater(len(head_map.dem_columns), 0)
         self.assertIn("spatial", head_map.groups)
         self.assertIn("temporal", head_map.groups)
+        channels = set(head_map.head_positions[:, 0].tolist())
+        self.assertIn(int(TargetChannel.X_TEMPORAL_RESIDUAL), channels)
+        self.assertIn(int(TargetChannel.Z_TEMPORAL_RESIDUAL), channels)
+        self.assertIn(int(TargetChannel.X_ERROR_DIFFERENCE), channels)
+        self.assertIn(int(TargetChannel.Z_ERROR_DIFFERENCE), channels)
         self.assertTrue(np.all(head_map.dem_columns >= 0))
         self.assertTrue(np.all(head_map.dem_columns < self.matrices.detectors.shape[1]))
 
@@ -81,12 +88,39 @@ class SoftHandoffTests(unittest.TestCase):
         np.testing.assert_array_equal(bplsd_pred.logical, expected_logical)
         self.assertEqual(diag["converged"], len(cols))
 
-        bp = GpuSoftPriorBP(self.matrices, device="cpu", dtype=torch.float32)
+        osd = FastGpuJobsOSD(self.matrices, device="cpu")
         llr = torch.as_tensor(probabilities_to_llr(probs).T, dtype=torch.float32)
-        conv, pred_l, iters = bp.decode_batch(torch.as_tensor(syndromes), llr, max_iter=10)
-        self.assertTrue(conv.all())
-        self.assertTrue((iters == 0).all())
-        np.testing.assert_array_equal(pred_l.numpy(), expected_logical)
+        res = osd.decode_from_llrs(torch.as_tensor(syndromes), llr, draws=1, cs_order=32)
+        self.assertTrue(bool(res["solved"].all()))
+        np.testing.assert_array_equal(res["pred_logical"].numpy(), expected_logical)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for GPU soft-prior BP")
+    def test_gpu_soft_prior_bp_solves_nontrivial_fault_with_positive_prior_llrs(self):
+        """Force iter > 0 message passing (all priors positive, so iter-0 hard decision is 0)."""
+        device = torch.device("cuda:0")
+        H = self.matrices.detectors.tocsc()
+        L = self.matrices.logical.tocsc()
+        cols = [0, min(5, H.shape[1] - 1), min(12, H.shape[1] - 1)]
+        syndromes = np.zeros((len(cols), H.shape[0]), dtype=bool)
+        expected_logical = np.zeros((len(cols), L.shape[0]), dtype=bool)
+        # Keep every variable prior p < 0.5 (positive LLR) so iter-0 predicts all-zero and BP must iterate.
+        probs = np.broadcast_to(self.matrices.probabilities, (len(cols), H.shape[1])).copy()
+        for row, col in enumerate(cols):
+            syndromes[row] = H[:, col].toarray().ravel().astype(bool)
+            expected_logical[row] = L[:, col].toarray().ravel().astype(bool)
+            probs[row, col] = 0.45
+        llr = torch.as_tensor(probabilities_to_llr(probs).T, dtype=torch.float32, device=device)
+        assert bool((llr > 0).all().item())
+        dec = UnifiedSoftPriorDecoder(
+            self.matrices,
+            device=device,
+            config=UnifiedDecoderConfig(leg0_iter=10, relay_legs=0, osd_draws=4, osd_cs_order=64),
+        )
+        syn_t = torch.as_tensor(syndromes, dtype=torch.bool, device=device)
+        out = dec.decode_cohort([syn_t], [llr], seed=42)
+        self.assertEqual(int(out["unsolved"].sum().item()), 0)
+        self.assertEqual(out["conv_count"], len(cols))
+        np.testing.assert_array_equal(out["pred_logical"].cpu().numpy(), expected_logical)
 
 
 if __name__ == "__main__":

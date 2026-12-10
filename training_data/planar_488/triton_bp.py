@@ -1,18 +1,18 @@
 """Fused INT8 single-buffer Triton GPU Soft-Prior Min-Sum and Relay-BP decoder.
 
 Key design properties:
-- Single in-place INT8 edge-message buffer E_buf of shape (E, B_act) (q_scale=8.0,
-  step=0.125 LLR, range [-15.875, +15.875]) with FP16 L0/M_post and FP32 register
-  arithmetic inside VNU: halves HBM traffic vs FP16 and keeps CNU per-check footprints
-  (<= 28 KB at max_check_deg=440) 100% resident in A100 L1 cache across Pass 1 -> Pass 2.
+- Single in-place INT8 edge-message buffer E_buf of shape (E, B_act) with configurable
+  `q_scale` (default 4.0 -> step=0.25 LLR, edge range [-31.75, +31.75]) and decoupled
+  FP16 posterior clip (`post_clip`, default 16.0), preserving multi-fault LLR separation
+  while halving HBM traffic vs FP16 and keeping CNU footprints resident in A100 L1.
 - Single-pass 2D register-cached VNU (degree buckets 8 and 16, covering max_var_deg=14
   across all d in {7, 11, 15, 19, 23}): issues all incident edge gathers in parallel with
-  zero Pass-2 HBM re-reads, and fuses sparse-push atomic_xor parity verification directly
-  into VNU (99.97% zero faults skip parity writes completely).
+  zero Pass-2 HBM re-reads, fuses sparse-push atomic_xor parity verification, and tracks
+  running minimum posterior LLR `m_min` directly in registers for unified OSD-0 repair.
 - Descending check-degree permutation eliminates SM wave-tail stragglers.
 - Supports IBM Relay-BP (arXiv:2506.01779) disordered per-variable memory strengths
-  gamma_v ~ Uniform(gamma_lo, gamma_hi), global iter-0 pruning, large packed Leg-0 and
-  Relay batches (B=1024), and optional in-leg state-preserving compaction.
+  gamma_v ~ Uniform(gamma_lo, gamma_hi), S-solution minimum physical DEM weight selection
+  (`stop_nconv >= 1`), large packed batches (B=1024), and in-leg state-preserving compaction.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def _init_edge_buf_int8_kernel(
     N,
     B,
     q_scale,
-    clip_val,
+    edge_clip_val,
     USE_MEM_INIT: tl.constexpr,
     BLOCK_B: tl.constexpr,
 ):
@@ -59,7 +59,7 @@ def _init_edge_buf_int8_kernel(
         tl.store(m_post_ptr + v_off, l0.to(tl.float16), mask=mask)
     tl.store(hard_x_ptr + v_off, (init_v < 0.0).to(tl.uint8), mask=mask)
 
-    clamped = tl.maximum(tl.minimum(init_v, clip_val), -clip_val)
+    clamped = tl.maximum(tl.minimum(init_v, edge_clip_val), -edge_clip_val)
     scaled = clamped * q_scale
     q_i32 = tl.where(scaled >= 0.0, tl.floor(scaled + 0.5), tl.ceil(scaled - 0.5)).to(tl.int32)
     q_i8 = tl.minimum(tl.maximum(q_i32, -127), 127).to(tl.int8)
@@ -130,9 +130,82 @@ def _cnu_int8_inplace_kernel(
 
 
 @triton.jit
+def _cnu_sumprod_int8_inplace_kernel(
+    ebuf_ptr,
+    syn_ptr,
+    active_ptr,
+    csr_indptr_ptr,
+    phi_lut_ptr,
+    M,
+    B,
+    q_scale,
+    scale_val,
+    BLOCK_B: tl.constexpr,
+):
+    c = tl.program_id(0).to(tl.int64)
+    b_tile = tl.program_id(1).to(tl.int64)
+    B64 = tl.cast(B, tl.int64)
+    b = b_tile * BLOCK_B + tl.arange(0, BLOCK_B).to(tl.int64)
+    mask = b < B64
+
+    active = tl.load(active_ptr + b, mask=mask, other=0)
+    if tl.sum(active.to(tl.int32), axis=0) == 0:
+        return
+
+    start = tl.load(csr_indptr_ptr + c)
+    end = tl.load(csr_indptr_ptr + c + 1)
+
+    parity = tl.load(syn_ptr + c * B64 + b, mask=mask, other=0).to(tl.int32)
+    min_av = tl.full([BLOCK_B], 128, dtype=tl.int32)
+    argmin1 = tl.full([BLOCK_B], -1, dtype=tl.int32)
+    sum_phi_excl = tl.zeros([BLOCK_B], dtype=tl.float32)
+
+    for e in range(start, end):
+        e64 = tl.cast(e, tl.int64)
+        val = tl.load(
+            ebuf_ptr + e64 * B64 + b, mask=mask, other=0, eviction_policy="evict_last",
+        ).to(tl.int32)
+        parity = parity ^ (val < 0).to(tl.int32)
+        av = tl.minimum(tl.abs(val), 127)
+        phi_e = tl.load(phi_lut_ptr + av, mask=mask, other=0.0)
+        is_new_min = av < min_av
+        has_prev = argmin1 >= 0
+        old_phi = tl.load(
+            phi_lut_ptr + tl.minimum(min_av, 127), mask=mask & is_new_min & has_prev, other=0.0,
+        )
+        sum_phi_excl += tl.where(is_new_min, tl.where(has_prev, old_phi, 0.0), phi_e)
+        argmin1 = tl.where(is_new_min, e, argmin1)
+        min_av = tl.where(is_new_min, av, min_av)
+
+    min_phi = tl.load(phi_lut_ptr + tl.minimum(min_av, 127), mask=mask & (argmin1 >= 0), other=0.0)
+    min_is_zero = min_av == 0
+    store_mask = mask & (active != 0)
+    for e in range(start, end):
+        e64 = tl.cast(e, tl.int64)
+        e_off = e64 * B64 + b
+        val = tl.load(ebuf_ptr + e_off, mask=store_mask, other=0).to(tl.int32)
+        out_neg = (parity ^ (val < 0).to(tl.int32)) != 0
+        av = tl.minimum(tl.abs(val), 127)
+        phi_e = tl.load(phi_lut_ptr + av, mask=store_mask, other=0.0)
+        is_min1 = e == argmin1
+        ext_phi = tl.where(is_min1, sum_phi_excl, sum_phi_excl + min_phi - phi_e)
+        ext_phi = tl.where((~is_min1) & min_is_zero, 1e6, ext_phi)
+        ext_phi = tl.maximum(ext_phi, 1e-12)
+        t = tl.exp(-ext_phi)
+        mag_hi = tl.log((1.0 + t) / tl.maximum(1.0 - t, 1e-7))
+        mag_lo = -tl.log(tl.maximum(0.5 * ext_phi, 1e-12))
+        mag = tl.where(ext_phi >= 1e-3, mag_hi, mag_lo)
+        mag = tl.where(ext_phi >= 25.0, 0.0, mag) * scale_val
+        q_i32 = tl.minimum(tl.floor(mag * q_scale + 0.5).to(tl.int32), 127)
+        msg = tl.where(out_neg, -q_i32, q_i32).to(tl.int8)
+        tl.store(ebuf_ptr + e_off, msg, mask=store_mask, eviction_policy="evict_first")
+
+
+@triton.jit
 def _vnu_2d_int8_kernel(
     llr_init_ptr,
     m_post_ptr,
+    m_min_ptr,
     gamma_ptr,
     hard_x_ptr,
     ebuf_ptr,
@@ -146,9 +219,11 @@ def _vnu_2d_int8_kernel(
     B,
     q_scale,
     inv_q_scale,
-    clip_val,
+    edge_clip_val,
+    post_clip_val,
     USE_GAMMA: tl.constexpr,
     DO_PARITY: tl.constexpr,
+    TRACK_MIN: tl.constexpr,
     VDEG_PAD: tl.constexpr,
     BLOCK_B: tl.constexpr,
 ):
@@ -181,12 +256,16 @@ def _vnu_2d_int8_kernel(
     msgs = tl.load(ebuf_ptr + e_safe * B64 + b[None, :], mask=e_valid, other=0).to(tl.float32) * inv_q_scale
 
     post = base + tl.sum(msgs, axis=0)
-    post_clip = tl.maximum(tl.minimum(post, clip_val), -clip_val)
+    post_clip = tl.maximum(tl.minimum(post, post_clip_val), -post_clip_val)
     tl.store(m_post_ptr + v_off, post_clip.to(tl.float16), mask=smask)
+    if TRACK_MIN:
+        prev_min = tl.load(m_min_ptr + v_off, mask=smask, other=post_clip_val).to(tl.float32)
+        tl.store(m_min_ptr + v_off, tl.minimum(prev_min, post_clip).to(tl.float16), mask=smask)
+
     is_one = (post < 0.0) & smask
     tl.store(hard_x_ptr + v_off, is_one.to(tl.uint8), mask=smask)
 
-    q_new = tl.maximum(tl.minimum(post[None, :] - msgs, clip_val), -clip_val)
+    q_new = tl.maximum(tl.minimum(post[None, :] - msgs, edge_clip_val), -edge_clip_val)
     scaled = q_new * q_scale
     q_i32 = tl.where(scaled >= 0.0, tl.floor(scaled + 0.5), tl.ceil(scaled - 0.5)).to(tl.int32)
     q_i8 = tl.minimum(tl.maximum(q_i32, -127), 127).to(tl.int8)
@@ -205,6 +284,7 @@ def _vnu_2d_int8_kernel(
 def _vnu_generic_int8_kernel(
     llr_init_ptr,
     m_post_ptr,
+    m_min_ptr,
     gamma_ptr,
     hard_x_ptr,
     ebuf_ptr,
@@ -218,9 +298,11 @@ def _vnu_generic_int8_kernel(
     B,
     q_scale,
     inv_q_scale,
-    clip_val,
+    edge_clip_val,
+    post_clip_val,
     USE_GAMMA: tl.constexpr,
     DO_PARITY: tl.constexpr,
+    TRACK_MIN: tl.constexpr,
     BLOCK_B: tl.constexpr,
 ):
     idx = tl.program_id(0).to(tl.int64)
@@ -252,8 +334,12 @@ def _vnu_generic_int8_kernel(
         total += tl.load(ebuf_ptr + e * B64 + b, mask=smask, other=0).to(tl.float32) * inv_q_scale
 
     post = base + total
-    post_clip = tl.maximum(tl.minimum(post, clip_val), -clip_val)
+    post_clip = tl.maximum(tl.minimum(post, post_clip_val), -post_clip_val)
     tl.store(m_post_ptr + v_off, post_clip.to(tl.float16), mask=smask)
+    if TRACK_MIN:
+        prev_min = tl.load(m_min_ptr + v_off, mask=smask, other=post_clip_val).to(tl.float32)
+        tl.store(m_min_ptr + v_off, tl.minimum(prev_min, post_clip).to(tl.float16), mask=smask)
+
     is_one = (post < 0.0) & smask
     tl.store(hard_x_ptr + v_off, is_one.to(tl.uint8), mask=smask)
 
@@ -261,7 +347,7 @@ def _vnu_generic_int8_kernel(
         e = tl.load(csc_edge_ptr + k).to(tl.int64)
         e_off = e * B64 + b
         msg = tl.load(ebuf_ptr + e_off, mask=smask, other=0).to(tl.float32) * inv_q_scale
-        q_new = tl.maximum(tl.minimum(post - msg, clip_val), -clip_val)
+        q_new = tl.maximum(tl.minimum(post - msg, edge_clip_val), -edge_clip_val)
         scaled = q_new * q_scale
         q_i32 = tl.where(scaled >= 0.0, tl.floor(scaled + 0.5), tl.ceil(scaled - 0.5)).to(tl.int32)
         q_i8 = tl.minimum(tl.maximum(q_i32, -127), 127).to(tl.int8)
@@ -325,91 +411,13 @@ def _parity_check_kernel(
 
     start = tl.load(csr_indptr_ptr + c)
     end = tl.load(csr_indptr_ptr + c + 1)
-
     parity = tl.load(syn_ptr + c * B64 + b, mask=mask, other=0).to(tl.int32)
     for e in range(start, end):
         v = tl.load(csr_col_ptr + e).to(tl.int64)
-        parity = parity ^ tl.load(hard_x_ptr + v * B64 + b, mask=mask, other=0).to(tl.int32)
-
+        hx = tl.load(hard_x_ptr + v * B64 + b, mask=mask, other=0).to(tl.int32)
+        parity = parity ^ hx
     bad = (parity != 0) & (active != 0) & mask
     tl.store(unsat_ptr + b, tl.full([BLOCK_B], 1, dtype=tl.uint8), mask=bad)
-
-
-@triton.jit
-def _check_residual_kernel(
-    hard_x_ptr,
-    syn_ptr,
-    res_ptr,
-    csr_indptr_ptr,
-    csr_col_ptr,
-    M,
-    B,
-    BLOCK_B: tl.constexpr,
-):
-    c = tl.program_id(0).to(tl.int64)
-    b_tile = tl.program_id(1).to(tl.int64)
-    B64 = tl.cast(B, tl.int64)
-    b = b_tile * BLOCK_B + tl.arange(0, BLOCK_B).to(tl.int64)
-    mask = b < B64
-
-    start = tl.load(csr_indptr_ptr + c)
-    end = tl.load(csr_indptr_ptr + c + 1)
-
-    parity = tl.load(syn_ptr + c * B64 + b, mask=mask, other=0).to(tl.int32)
-    for e in range(start, end):
-        v = tl.load(csr_col_ptr + e).to(tl.int64)
-        parity = parity ^ tl.load(hard_x_ptr + v * B64 + b, mask=mask, other=0).to(tl.int32)
-    tl.store(res_ptr + c * B64 + b, (parity & 1).to(tl.uint8), mask=mask)
-
-
-@triton.jit
-def _any_check_to_var_kernel(
-    check_flag_ptr,
-    var_flag_ptr,
-    csc_indptr_ptr,
-    csc_row_ptr,
-    N,
-    B,
-    BLOCK_B: tl.constexpr,
-):
-    v = tl.program_id(0).to(tl.int64)
-    b_tile = tl.program_id(1).to(tl.int64)
-    B64 = tl.cast(B, tl.int64)
-    b = b_tile * BLOCK_B + tl.arange(0, BLOCK_B).to(tl.int64)
-    mask = b < B64
-
-    start = tl.load(csc_indptr_ptr + v)
-    end = tl.load(csc_indptr_ptr + v + 1)
-    any_set = tl.zeros([BLOCK_B], dtype=tl.uint8)
-    for idx in range(start, end):
-        c = tl.load(csc_row_ptr + idx).to(tl.int64)
-        any_set = any_set | tl.load(check_flag_ptr + c * B64 + b, mask=mask, other=0)
-    tl.store(var_flag_ptr + v * B64 + b, (any_set != 0).to(tl.uint8), mask=mask)
-
-
-@triton.jit
-def _any_var_to_check_kernel(
-    var_flag_ptr,
-    check_flag_ptr,
-    csr_indptr_ptr,
-    csr_col_ptr,
-    M,
-    B,
-    BLOCK_B: tl.constexpr,
-):
-    c = tl.program_id(0).to(tl.int64)
-    b_tile = tl.program_id(1).to(tl.int64)
-    B64 = tl.cast(B, tl.int64)
-    b = b_tile * BLOCK_B + tl.arange(0, BLOCK_B).to(tl.int64)
-    mask = b < B64
-
-    start = tl.load(csr_indptr_ptr + c)
-    end = tl.load(csr_indptr_ptr + c + 1)
-    any_set = tl.zeros([BLOCK_B], dtype=tl.uint8)
-    for e in range(start, end):
-        v = tl.load(csr_col_ptr + e).to(tl.int64)
-        any_set = any_set | tl.load(var_flag_ptr + v * B64 + b, mask=mask, other=0)
-    tl.store(check_flag_ptr + c * B64 + b, (any_set != 0).to(tl.uint8), mask=mask)
 
 
 class TritonSoftPriorRelayBP:
@@ -420,20 +428,35 @@ class TritonSoftPriorRelayBP:
         matrices: FaultMatrices,
         device,
         *,
-        scale: float = 0.75,
+        bp_method: str = "sum_product",
+        scale: float = 1.0,
         offset: float = 0.0,
-        clip: float = 15.875,
-        q_scale: float = 8.0,
+        q_scale: float = 4.0,
+        clip: float | None = None,
+        post_clip: float = 16.0,
         block_b: int = 64,
     ):
+        if bp_method not in ("sum_product", "min_sum"):
+            raise ValueError(f"Unsupported bp_method: {bp_method!r}")
         self.device = torch.device(device)
+        self.bp_method = bp_method
         self.scale = float(scale)
         self.offset = float(offset)
         self.q_scale = float(q_scale)
         self.inv_q_scale = 1.0 / self.q_scale
-        self.clip = min(float(clip), 127.0 / self.q_scale)
+        max_edge = 127.0 / self.q_scale
+        self.clip = min(float(clip), max_edge) if clip is not None else max_edge
+        self.post_clip = float(post_clip)
         self.block_b = int(block_b)
         self.num_warps = 2 if self.block_b <= 64 else 4
+
+        # Precompute exact FP64 -> FP32 Gallager phi(u) = -log(tanh(u/2)) LUT for INT8 |val| in 0..127.
+        phi_lut = np.empty(128, dtype=np.float32)
+        phi_lut[0] = 1e6
+        u = np.arange(1, 128, dtype=np.float64) / self.q_scale
+        e_neg = np.exp(-u)
+        phi_lut[1:] = (np.log1p(e_neg) - np.log1p(-e_neg)).astype(np.float32)
+        self.phi_lut = torch.as_tensor(phi_lut, dtype=torch.float32, device=self.device)
 
         h_orig = matrices.detectors.tocsr()
         self.num_checks, self.num_vars = h_orig.shape
@@ -522,86 +545,9 @@ class TritonSoftPriorRelayBP:
         acc.index_add_(0, self.log_obs, hard_x[self.log_var].to(torch.int32))
         return (acc & 1).T.bool()
 
-    @torch.no_grad()
-    def compute_residual_syndromes(self, hard_x: torch.Tensor, syn_mb: torch.Tensor) -> torch.Tensor:
-        """Compute (M, B) uint8 residual syndromes in internal permuted check order."""
-        b_cur = syn_mb.shape[1]
-        num_tiles = triton.cdiv(b_cur, self.block_b)
-        res = torch.empty_like(syn_mb)
-        _check_residual_kernel[(self.num_checks, num_tiles)](
-            hard_x, syn_mb, res,
-            self.csr_indptr, self.csr_col,
-            self.num_checks, b_cur,
-            BLOCK_B=self.block_b,
-            num_warps=self.num_warps,
-        )
-        return res
-
-    @torch.no_grad()
-    def extract_satisfied_residual(
-        self,
-        syn_mb: torch.Tensor,
-        hard_x: torch.Tensor,
-        m_post: torch.Tensor | None = None,
-        *,
-        post_llr_thresh: float = 0.0,
-        peel_steps: int = 64,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Satisfied-Neighborhood Locking (SNL) for unconverged Relay-BP shots.
-
-        Expects syn_mb in internal check order; returns residual_syndromes in original
-        Stim detector order.
-        """
-        b_cur = syn_mb.shape[1]
-        if b_cur == 0:
-            empty_syn = torch.zeros((0, self.num_checks), dtype=torch.bool, device=self.device)
-            empty_log = torch.zeros((0, self.num_obs), dtype=torch.bool, device=self.device)
-            return empty_syn, empty_log, hard_x
-
-        num_tiles = triton.cdiv(b_cur, self.block_b)
-        syn_u8 = syn_mb.contiguous()
-        hx_u8 = hard_x.contiguous()
-        check_unsat = self.compute_residual_syndromes(hx_u8, syn_u8)
-
-        if m_post is not None and post_llr_thresh > 0.0:
-            cand = ((hx_u8 != 0) & (m_post.float() < -float(post_llr_thresh))).to(torch.uint8)
-        else:
-            cand = (hx_u8 != 0).to(torch.uint8)
-
-        var_bad = torch.empty((self.num_vars, b_cur), dtype=torch.uint8, device=self.device)
-        _any_check_to_var_kernel[(self.num_vars, num_tiles)](
-            check_unsat, var_bad,
-            self.csc_indptr, self.csc_row,
-            self.num_vars, b_cur,
-            BLOCK_B=self.block_b, num_warps=self.num_warps,
-        )
-        x_lock = (cand & (var_bad == 0)).to(torch.uint8)
-        check_tainted = torch.empty((self.num_checks, b_cur), dtype=torch.uint8, device=self.device)
-
-        for _ in range(max(1, int(peel_steps))):
-            unlocked_active = ((hx_u8 != 0) & (x_lock == 0)).to(torch.uint8)
-            _any_var_to_check_kernel[(self.num_checks, num_tiles)](
-                unlocked_active, check_tainted,
-                self.csr_indptr, self.csr_col,
-                self.num_checks, b_cur,
-                BLOCK_B=self.block_b, num_warps=self.num_warps,
-            )
-            check_tainted |= check_unsat
-            _any_check_to_var_kernel[(self.num_vars, num_tiles)](
-                check_tainted, var_bad,
-                self.csc_indptr, self.csc_row,
-                self.num_vars, b_cur,
-                BLOCK_B=self.block_b, num_warps=self.num_warps,
-            )
-            new_lock = (x_lock & (var_bad == 0)).to(torch.uint8)
-            if torch.equal(new_lock, x_lock):
-                break
-            x_lock = new_lock
-
-        residual_perm = self.compute_residual_syndromes(x_lock, syn_u8)
-        residual_orig = residual_perm[self.inv_check_perm].T.bool().contiguous()
-        logical_flip = self.compute_logical(x_lock)
-        return residual_orig, logical_flip, x_lock
+    def compute_physical_weight(self, hard_x: torch.Tensor) -> torch.Tensor:
+        """Compute exact physical DEM log-likelihood weight sum(base_llr * e) for (N, B) uint8."""
+        return (hard_x.to(torch.float32) * self.base_llr[:, None]).sum(dim=0)
 
     @torch.no_grad()
     def _check_parity(self, hard_x: torch.Tensor, syn_mb: torch.Tensor, active: torch.Tensor) -> torch.Tensor:
@@ -621,6 +567,7 @@ class TritonSoftPriorRelayBP:
         self,
         llr_w: torch.Tensor,
         m_w: torch.Tensor,
+        m_min_w: torch.Tensor,
         gamma_arg: torch.Tensor,
         hard_x_w: torch.Tensor,
         ebuf: torch.Tensor,
@@ -631,32 +578,33 @@ class TritonSoftPriorRelayBP:
         *,
         use_gamma: bool,
         do_parity: bool,
+        track_min: bool,
     ) -> None:
         if self.v_ids_8.numel() > 0:
             _vnu_2d_int8_kernel[(int(self.v_ids_8.numel()), num_tiles)](
-                llr_w, m_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
+                llr_w, m_w, m_min_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
                 self.v_ids_8, self.v_edges_8, self.csc_indptr, self.csc_row,
                 int(self.v_ids_8.numel()), b_cur,
-                self.q_scale, self.inv_q_scale, self.clip,
-                USE_GAMMA=use_gamma, DO_PARITY=do_parity, VDEG_PAD=8,
+                self.q_scale, self.inv_q_scale, self.clip, self.post_clip,
+                USE_GAMMA=use_gamma, DO_PARITY=do_parity, TRACK_MIN=track_min, VDEG_PAD=8,
                 BLOCK_B=self.block_b, num_warps=self.num_warps, num_stages=2,
             )
         if self.v_ids_16.numel() > 0:
             _vnu_2d_int8_kernel[(int(self.v_ids_16.numel()), num_tiles)](
-                llr_w, m_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
+                llr_w, m_w, m_min_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
                 self.v_ids_16, self.v_edges_16, self.csc_indptr, self.csc_row,
                 int(self.v_ids_16.numel()), b_cur,
-                self.q_scale, self.inv_q_scale, self.clip,
-                USE_GAMMA=use_gamma, DO_PARITY=do_parity, VDEG_PAD=16,
+                self.q_scale, self.inv_q_scale, self.clip, self.post_clip,
+                USE_GAMMA=use_gamma, DO_PARITY=do_parity, TRACK_MIN=track_min, VDEG_PAD=16,
                 BLOCK_B=self.block_b, num_warps=self.num_warps, num_stages=2,
             )
         if self.v_ids_hi.numel() > 0:
             _vnu_generic_int8_kernel[(int(self.v_ids_hi.numel()), num_tiles)](
-                llr_w, m_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
+                llr_w, m_w, m_min_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
                 self.v_ids_hi, self.csc_indptr, self.csc_edge, self.csc_row,
                 int(self.v_ids_hi.numel()), b_cur,
-                self.q_scale, self.inv_q_scale, self.clip,
-                USE_GAMMA=use_gamma, DO_PARITY=do_parity,
+                self.q_scale, self.inv_q_scale, self.clip, self.post_clip,
+                USE_GAMMA=use_gamma, DO_PARITY=do_parity, TRACK_MIN=track_min,
                 BLOCK_B=self.block_b, num_warps=self.num_warps, num_stages=2,
             )
 
@@ -667,6 +615,7 @@ class TritonSoftPriorRelayBP:
         llr_nb: torch.Tensor,
         m_post: torch.Tensor,
         *,
+        m_min: torch.Tensor | None = None,
         max_iter: int,
         check_steps: tuple[int, ...],
         compact_steps: tuple[int, ...] = (),
@@ -684,6 +633,8 @@ class TritonSoftPriorRelayBP:
         syn_w = syn_mb
         llr_w = llr_nb
         m_w = m_post
+        track_min = m_min is not None
+        m_min_w = m_min if track_min else m_post
         local_idx = torch.arange(b_orig, dtype=torch.long, device=self.device)
 
         hard_x_out = torch.empty((self.num_vars, b_orig), dtype=torch.uint8, device=self.device)
@@ -715,17 +666,25 @@ class TritonSoftPriorRelayBP:
 
         for it in range(1, max_iter + 1):
             do_par = it in check_set
-            _cnu_int8_inplace_kernel[(self.num_checks, num_tiles)](
-                ebuf, syn_w, active, self.csr_indptr,
-                self.num_checks, b_cur,
-                scale, offset_q,
-                BLOCK_B=block_b, num_warps=self.num_warps, num_stages=2,
-            )
+            if self.bp_method == "sum_product":
+                _cnu_sumprod_int8_inplace_kernel[(self.num_checks, num_tiles)](
+                    ebuf, syn_w, active, self.csr_indptr, self.phi_lut,
+                    self.num_checks, b_cur,
+                    self.q_scale, scale,
+                    BLOCK_B=block_b, num_warps=self.num_warps, num_stages=2,
+                )
+            else:
+                _cnu_int8_inplace_kernel[(self.num_checks, num_tiles)](
+                    ebuf, syn_w, active, self.csr_indptr,
+                    self.num_checks, b_cur,
+                    scale, offset_q,
+                    BLOCK_B=block_b, num_warps=self.num_warps, num_stages=2,
+                )
             if do_par:
                 rec_syn.zero_()
             self._launch_vnu(
-                llr_w, m_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
-                b_cur, num_tiles, use_gamma=use_gamma, do_parity=do_par,
+                llr_w, m_w, m_min_w, gamma_arg, hard_x_w, ebuf, active, rec_syn,
+                b_cur, num_tiles, use_gamma=use_gamma, do_parity=do_par, track_min=track_min,
             )
             if do_par:
                 unsat.zero_()
@@ -750,6 +709,10 @@ class TritonSoftPriorRelayBP:
                     syn_w = syn_w[:, keep].contiguous()
                     llr_w = llr_w[:, keep].contiguous()
                     m_w = m_w[:, keep].contiguous()
+                    if track_min:
+                        m_min_w = m_min_w[:, keep].contiguous()
+                    else:
+                        m_min_w = m_w
                     ebuf = ebuf[:, keep].contiguous()
                     hard_x_w = hard_x_w[:, keep].contiguous()
                     b_cur = int(local_idx.numel())
@@ -765,177 +728,10 @@ class TritonSoftPriorRelayBP:
             hard_x_out[:, rem_orig] = hard_x_w[:, rem_pos]
             if m_w is not m_post:
                 m_post[:, rem_orig] = m_w[:, rem_pos]
+            if track_min and m_min_w is not m_min:
+                m_min[:, rem_orig] = m_min_w[:, rem_pos]
 
         return solved_out, hard_x_out, iters_out
-
-    @torch.no_grad()
-    def decode_batch(
-        self,
-        syndromes: torch.Tensor,
-        llr_init: torch.Tensor,
-        *,
-        max_iter: int = 8,
-        check_steps: tuple[int, ...] = (1, 2, 4, 6, 8),
-        leg0_gamma: float = 0.125,
-        compact_after_iter: int | None = 2,
-        relay_legs: int = 0,
-        relay_iter: int = 12,
-        gamma_lo: float = -0.24,
-        gamma_hi: float = 0.66,
-        relay_scale: float | None = None,
-        relay_seed: int = 1337,
-        carry_memory: bool = True,
-        ensemble_k: int = 1,
-        return_unconverged_state: bool = False,
-    ):
-        """Run fused single-buffer INT8 Soft-Prior Min-Sum + Multi-Leg Relay-BP."""
-        batch_size = syndromes.shape[0]
-        converged = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
-        pred_logical = torch.zeros((batch_size, self.num_obs), dtype=torch.bool, device=self.device)
-        total_iters = torch.zeros(batch_size, dtype=torch.int32, device=self.device)
-
-        def _finish(active_idx=None, hard_x_rem=None, m_post_rem=None, syn_rem=None):
-            if not return_unconverged_state:
-                return converged, pred_logical, total_iters
-            if active_idx is None or active_idx.numel() == 0:
-                state = {
-                    "indices": torch.zeros((0,), dtype=torch.long, device=self.device),
-                    "hard_x": torch.zeros((self.num_vars, 0), dtype=torch.uint8, device=self.device),
-                    "m_post": torch.zeros((self.num_vars, 0), dtype=torch.float16, device=self.device),
-                    "syn_mb": torch.zeros((self.num_checks, 0), dtype=torch.uint8, device=self.device),
-                }
-            else:
-                state = {
-                    "indices": active_idx,
-                    "hard_x": hard_x_rem,
-                    "m_post": m_post_rem,
-                    "syn_mb": syn_rem,
-                }
-            return converged, pred_logical, total_iters, state
-
-        has_syn = syndromes.any(dim=1)
-        converged[~has_syn] = True
-        active_orig = torch.nonzero(has_syn, as_tuple=False).squeeze(1)
-        if active_orig.numel() == 0:
-            return _finish()
-
-        syn_mb = syndromes[active_orig][:, self.check_perm].T.to(torch.uint8).contiguous()
-        llr_nb = llr_init[:, active_orig].to(torch.float16).contiguous()
-
-        # Fast iter-0 check before allocating E_buf.
-        hx0_init = (llr_nb < 0.0).to(torch.uint8)
-        act0 = torch.ones((active_orig.numel(),), dtype=torch.uint8, device=self.device)
-        solved_init = self._check_parity(hx0_init, syn_mb, act0)
-        if solved_init.any():
-            done_pos = torch.nonzero(solved_init, as_tuple=False).squeeze(1)
-            done_orig = active_orig[done_pos]
-            converged[done_orig] = True
-            total_iters[done_orig] = 0
-            pred_logical[done_orig] = self.compute_logical(hx0_init[:, done_pos])
-            keep = ~solved_init
-            if not keep.any():
-                return _finish()
-            active_orig = active_orig[keep]
-            syn_mb = syn_mb[:, keep].contiguous()
-            llr_nb = llr_nb[:, keep].contiguous()
-
-        m_post = llr_nb.clone()
-        last_hard_x = (llr_nb < 0.0).to(torch.uint8)
-
-        def _commit_and_compact(solved_sub, hard_x_sub, iters_sub, iter_offset) -> bool:
-            nonlocal active_orig, syn_mb, llr_nb, m_post, last_hard_x
-            if solved_sub.any():
-                done_pos = torch.nonzero(solved_sub, as_tuple=False).squeeze(1)
-                done_orig = active_orig[done_pos]
-                converged[done_orig] = True
-                total_iters[done_orig] = iter_offset + iters_sub[done_pos]
-                pred_logical[done_orig] = self.compute_logical(hard_x_sub[:, done_pos])
-            keep = ~solved_sub
-            if not keep.any():
-                active_orig = active_orig[:0]
-                return False
-            if solved_sub.any():
-                active_orig = active_orig[keep]
-                syn_mb = syn_mb[:, keep].contiguous()
-                llr_nb = llr_nb[:, keep].contiguous()
-                m_post = m_post[:, keep].contiguous()
-                last_hard_x = hard_x_sub[:, keep].contiguous()
-            else:
-                last_hard_x = hard_x_sub
-            return True
-
-        g0 = self._get_uniform_gamma(leg0_gamma) if leg0_gamma != 0.0 else None
-        compact_steps = (
-            (int(compact_after_iter),)
-            if compact_after_iter is not None and 0 < compact_after_iter < max_iter
-            else ()
-        )
-        s0, hx0, it0 = self._run_leg(
-            syn_mb, llr_nb, m_post,
-            max_iter=max_iter,
-            check_steps=check_steps,
-            compact_steps=compact_steps,
-            gamma=g0,
-            use_mem_init=False,
-            scale=self.scale,
-            offset=self.offset,
-        )
-        if not _commit_and_compact(s0, hx0, it0, 0):
-            return _finish()
-        offset = max_iter
-
-        r_scale = self.scale if relay_scale is None else float(relay_scale)
-        relay_checks = tuple(s for s in (2, 4, 6, 8, 10, 12, 16, relay_iter) if s <= relay_iter)
-        for leg in range(1, relay_legs + 1):
-            gamma = self._get_gamma(leg, gamma_lo, gamma_hi, relay_seed)
-            if not carry_memory:
-                m_post.copy_(llr_nb)
-            sr, hxr, itr = self._run_leg(
-                syn_mb, llr_nb, m_post,
-                max_iter=relay_iter,
-                check_steps=relay_checks,
-                gamma=gamma,
-                use_mem_init=carry_memory,
-                scale=r_scale,
-                offset=self.offset,
-            )
-            if not _commit_and_compact(sr, hxr, itr, offset):
-                return _finish()
-            offset += relay_iter
-
-        if ensemble_k > 1 and active_orig.numel() > 0:
-            b_rem = active_orig.numel()
-            best_energy = torch.full((b_rem,), float("inf"), dtype=torch.float32, device=self.device)
-            best_hx = last_hard_x.clone() if last_hard_x is not None else torch.zeros((self.num_vars, b_rem), dtype=torch.uint8, device=self.device)
-            best_solved = torch.zeros((b_rem,), dtype=torch.bool, device=self.device)
-            best_it = torch.full((b_rem,), relay_iter, dtype=torch.int32, device=self.device)
-            base_m = m_post.clone()
-            for k in range(ensemble_k):
-                gamma = self._get_gamma(relay_legs + 1 + k, gamma_lo, gamma_hi, relay_seed + 7919)
-                m_try = base_m.clone() if carry_memory else llr_nb.clone()
-                sk, hxk, itk = self._run_leg(
-                    syn_mb, llr_nb, m_try,
-                    max_iter=relay_iter,
-                    check_steps=relay_checks,
-                    gamma=gamma,
-                    use_mem_init=carry_memory,
-                    scale=r_scale,
-                    offset=self.offset,
-                )
-                if sk.any():
-                    energy = (hxk.to(torch.float32) * llr_nb.to(torch.float32)).sum(dim=0)
-                    better = sk & (energy < best_energy)
-                    if better.any():
-                        best_energy = torch.where(better, energy, best_energy)
-                        best_hx[:, better] = hxk[:, better]
-                        best_solved |= better
-                        best_it = torch.where(better, itk, best_it)
-            if not _commit_and_compact(best_solved, best_hx, best_it, offset):
-                return _finish()
-            offset += relay_iter
-
-        total_iters[active_orig] = offset
-        return _finish(active_orig, last_hard_x, m_post, syn_mb)
 
     @torch.no_grad()
     def decode_cohort_packed(
@@ -947,27 +743,64 @@ class TritonSoftPriorRelayBP:
         check_steps: tuple[int, ...] = (1, 2, 4, 6, 8),
         leg0_gamma: float = 0.125,
         compact_after_iter: int | None = 2,
-        relay_legs: int = 8,
-        relay_iter: int = 12,
+        relay_legs: int = 4,
+        relay_iter: int = 10,
         gamma_lo: float = -0.24,
         gamma_hi: float = 0.66,
-        relay_scale: float | None = 0.875,
+        relay_scale: float | None = 0.75,
         relay_seed: int = 1337,
         carry_memory: bool = True,
         relay_pack_size: int = 1024,
-        snl_peel_steps: int = 0,
-        snl_post_llr_thresh: float = 0.0,
+        stop_nconv: int = 1,
+        skip_iter0: bool = False,
+        track_min_llr: bool = True,
+        track_min_leg0_only: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Global iter-0 prune + large packed Leg-0 and Relay batches across the cohort.
+        """Packed multi-leg Soft-Prior Relay-BP with S-solution physical DEM weight selection.
 
-        Eliminates small per-chunk SM under-utilization in BOTH Leg 0 and Relay legs.
+        Tracks running minimum posterior LLR `m_min` for all unconverged shots so a unified
+        linear-algebraic post-processor (`FastGpuJobsOSD`) can solve them directly in GPU
+        memory without a second BP decoder.
         """
+        s_target = max(1, int(stop_nconv))
         total_shots = sum(int(s.shape[0]) for s in syndromes_list)
         converged = torch.zeros(total_shots, dtype=torch.bool, device=self.device)
         pred_logical = torch.zeros((total_shots, self.num_obs), dtype=torch.bool, device=self.device)
         total_iters = torch.zeros(total_shots, dtype=torch.int32, device=self.device)
+        n_conv = torch.zeros(total_shots, dtype=torch.int16, device=self.device)
+        best_weight = torch.full((total_shots,), float("inf"), dtype=torch.float32, device=self.device)
+        base_llr_fp16 = self.base_llr.to(torch.float16)
 
-        # Pass 0: Global zero-syndrome and iter-0 hard-decision pruning across all chunks.
+        def _record_solutions(dglob: torch.Tensor, hx_done: torch.Tensor, it_done: torch.Tensor) -> torch.Tensor:
+            """Update best physical-weight solution; return bool mask of shots that reached stop_nconv."""
+            w = self.compute_physical_weight(hx_done)
+            better = w < best_weight[dglob]
+            if better.any():
+                b_glob = dglob[better]
+                best_weight[b_glob] = w[better]
+                pred_logical[b_glob] = self.compute_logical(hx_done[:, better])
+            first_hit = n_conv[dglob] == 0
+            if first_hit.any():
+                total_iters[dglob[first_hit]] = it_done[first_hit]
+            n_conv[dglob] += 1
+            retired = n_conv[dglob] >= s_target
+            if retired.any():
+                converged[dglob[retired]] = True
+            return retired
+
+        def _empty_result() -> dict[str, torch.Tensor]:
+            return {
+                "converged": converged,
+                "pred_logical": pred_logical,
+                "total_iters": total_iters,
+                "best_weight": best_weight,
+                "unconv_indices": torch.zeros((0,), dtype=torch.long, device=self.device),
+                "unconv_syndromes": torch.zeros((0, self.num_checks), dtype=torch.bool, device=self.device),
+                "unconv_min_llr": torch.zeros((self.num_vars, 0), dtype=torch.float16, device=self.device),
+                "unconv_m_post": torch.zeros((self.num_vars, 0), dtype=torch.float16, device=self.device),
+            }
+
+        # Pass 0: Global zero-syndrome pruning and optional iter-0 hard-decision check.
         rem_global_idx: list[torch.Tensor] = []
         rem_syn: list[torch.Tensor] = []
         rem_llr: list[torch.Tensor] = []
@@ -975,37 +808,45 @@ class TritonSoftPriorRelayBP:
         cursor = 0
         for syn_chunk, llr_chunk in zip(syndromes_list, llr_list, strict=True):
             b = int(syn_chunk.shape[0])
+            if syn_chunk.ndim != 2 or syn_chunk.shape[1] != self.num_checks:
+                raise ValueError(f"Expected syndrome shape (B, {self.num_checks}), got {tuple(syn_chunk.shape)}")
+            if llr_chunk.ndim != 2 or llr_chunk.shape != (self.num_vars, b):
+                raise ValueError(f"Expected LLR shape ({self.num_vars}, {b}), got {tuple(llr_chunk.shape)}")
             has_syn = syn_chunk.any(dim=1)
-            converged[cursor:cursor + b] = ~has_syn
+            zero_mask = ~has_syn
+            converged[cursor : cursor + b] = zero_mask
+            n_conv[cursor : cursor + b] = zero_mask.to(torch.int16) * s_target
+            best_weight[cursor : cursor + b] = torch.where(
+                zero_mask, torch.zeros(b, dtype=torch.float32, device=self.device), best_weight[cursor : cursor + b],
+            )
             active = torch.nonzero(has_syn, as_tuple=False).squeeze(1)
             if active.numel() > 0:
                 s_perm = syn_chunk[active][:, self.check_perm].T.to(torch.uint8).contiguous()
                 l_fp16 = llr_chunk[:, active].to(torch.float16).contiguous()
-                hx0 = (l_fp16 < 0.0).to(torch.uint8)
-                act0 = torch.ones((active.numel(),), dtype=torch.uint8, device=self.device)
-                solved0 = self._check_parity(hx0, s_perm, act0)
-                if solved0.any():
-                    dpos = torch.nonzero(solved0, as_tuple=False).squeeze(1)
-                    dglob = active[dpos] + cursor
-                    converged[dglob] = True
-                    total_iters[dglob] = 0
-                    pred_logical[dglob] = self.compute_logical(hx0[:, dpos])
-                keep = ~solved0
-                if keep.any():
-                    rem_global_idx.append(active[keep] + cursor)
-                    rem_syn.append(s_perm[:, keep])
-                    rem_llr.append(l_fp16[:, keep])
+                if not skip_iter0:
+                    hx0 = (l_fp16 < 0.0).to(torch.uint8)
+                    act0 = torch.ones((active.numel(),), dtype=torch.uint8, device=self.device)
+                    solved0 = self._check_parity(hx0, s_perm, act0)
+                    keep = torch.ones((active.numel(),), dtype=torch.bool, device=self.device)
+                    if solved0.any():
+                        dpos = torch.nonzero(solved0, as_tuple=False).squeeze(1)
+                        dglob = active[dpos] + cursor
+                        retired = _record_solutions(
+                            dglob, hx0[:, dpos], torch.zeros_like(dpos, dtype=torch.int32),
+                        )
+                        keep[dpos[retired]] = False
+                    if keep.any():
+                        rem_global_idx.append(active[keep] + cursor)
+                        rem_syn.append(s_perm[:, keep])
+                        rem_llr.append(l_fp16[:, keep])
+                else:
+                    rem_global_idx.append(active + cursor)
+                    rem_syn.append(s_perm)
+                    rem_llr.append(l_fp16)
             cursor += b
 
         if not rem_global_idx:
-            return {
-                "converged": converged,
-                "pred_logical": pred_logical,
-                "total_iters": total_iters,
-                "unconv_indices": torch.zeros((0,), dtype=torch.long, device=self.device),
-                "residual_syndromes": torch.zeros((0, self.num_checks), dtype=torch.bool, device=self.device),
-                "residual_logical_flip": torch.zeros((0, self.num_obs), dtype=torch.bool, device=self.device),
-            }
+            return _empty_result()
 
         all_idx = torch.cat(rem_global_idx, dim=0)
         all_syn = torch.cat(rem_syn, dim=1).contiguous()
@@ -1019,15 +860,17 @@ class TritonSoftPriorRelayBP:
             else ()
         )
         n_rem = int(all_idx.numel())
-        next_idx, next_syn, next_llr, next_mpost, next_hardx = [], [], [], [], []
+        next_idx, next_syn, next_llr, next_mpost, next_mmin = [], [], [], [], []
         for start in range(0, n_rem, relay_pack_size):
             end = min(start + relay_pack_size, n_rem)
             s_p = all_syn[:, start:end].contiguous()
             l_p = all_llr[:, start:end].contiguous()
             m_p = l_p.clone()
+            m_min_p = l_p.clone() if track_min_llr else None
             i_p = all_idx[start:end]
             s0, hx0, it0 = self._run_leg(
                 s_p, l_p, m_p,
+                m_min=m_min_p,
                 max_iter=max_iter,
                 check_steps=check_steps,
                 compact_steps=compact_steps,
@@ -1036,39 +879,36 @@ class TritonSoftPriorRelayBP:
                 scale=self.scale,
                 offset=self.offset,
             )
+            keep = torch.ones((end - start,), dtype=torch.bool, device=self.device)
             if s0.any():
                 dpos = torch.nonzero(s0, as_tuple=False).squeeze(1)
                 dglob = i_p[dpos]
-                converged[dglob] = True
-                total_iters[dglob] = it0[dpos]
-                pred_logical[dglob] = self.compute_logical(hx0[:, dpos])
-            keep = ~s0
+                retired = _record_solutions(dglob, hx0[:, dpos], it0[dpos])
+                keep[dpos[retired]] = False
+                # For shots kept for extra verification legs (n_conv < stop_nconv), reset
+                # m_post toward physical base_llr so the next leg explores lower-weight cosets.
+                still_check = dpos[~retired]
+                if still_check.numel() > 0:
+                    m_p[:, still_check] = base_llr_fp16[:, None]
             if keep.any():
                 next_idx.append(i_p[keep])
                 next_syn.append(s_p[:, keep])
                 next_llr.append(l_p[:, keep])
                 next_mpost.append(m_p[:, keep])
-                next_hardx.append(hx0[:, keep])
+                next_mmin.append((m_min_p if m_min_p is not None else m_p)[:, keep])
 
         if not next_idx:
-            return {
-                "converged": converged,
-                "pred_logical": pred_logical,
-                "total_iters": total_iters,
-                "unconv_indices": torch.zeros((0,), dtype=torch.long, device=self.device),
-                "residual_syndromes": torch.zeros((0, self.num_checks), dtype=torch.bool, device=self.device),
-                "residual_logical_flip": torch.zeros((0, self.num_obs), dtype=torch.bool, device=self.device),
-            }
+            return _empty_result()
 
         all_idx = torch.cat(next_idx, dim=0)
         all_syn = torch.cat(next_syn, dim=1).contiguous()
         all_llr = torch.cat(next_llr, dim=1).contiguous()
         all_mpost = torch.cat(next_mpost, dim=1).contiguous()
-        all_hardx = torch.cat(next_hardx, dim=1).contiguous()
+        all_mmin = torch.cat(next_mmin, dim=1).contiguous()
 
         # Pass 2: Large packed Disordered Relay-BP legs.
         r_scale = self.scale if relay_scale is None else float(relay_scale)
-        relay_checks = tuple(s for s in (2, 4, 6, 8, 10, 12, 16, relay_iter) if s <= relay_iter)
+        relay_checks = tuple(s for s in (1, 2, 4, 6, 8, 10, 12, 16, relay_iter) if s <= relay_iter)
         offset = max_iter
 
         for leg in range(1, relay_legs + 1):
@@ -1076,15 +916,17 @@ class TritonSoftPriorRelayBP:
             if n_rem == 0:
                 break
             gamma = self._get_gamma(leg, gamma_lo, gamma_hi, relay_seed)
-            next_idx, next_syn, next_llr, next_mpost, next_hardx = [], [], [], [], []
+            next_idx, next_syn, next_llr, next_mpost, next_mmin = [], [], [], [], []
             for start in range(0, n_rem, relay_pack_size):
                 end = min(start + relay_pack_size, n_rem)
                 s_p = all_syn[:, start:end].contiguous()
                 l_p = all_llr[:, start:end].contiguous()
                 m_p = all_mpost[:, start:end].contiguous() if carry_memory else l_p.clone()
+                m_min_p = all_mmin[:, start:end].contiguous() if (track_min_llr and not track_min_leg0_only) else None
                 i_p = all_idx[start:end]
                 sr, hxr, itr = self._run_leg(
                     s_p, l_p, m_p,
+                    m_min=m_min_p,
                     max_iter=relay_iter,
                     check_steps=relay_checks,
                     gamma=gamma,
@@ -1092,64 +934,63 @@ class TritonSoftPriorRelayBP:
                     scale=r_scale,
                     offset=self.offset,
                 )
+                keep = torch.ones((end - start,), dtype=torch.bool, device=self.device)
                 if sr.any():
                     dpos = torch.nonzero(sr, as_tuple=False).squeeze(1)
                     dglob = i_p[dpos]
-                    converged[dglob] = True
-                    total_iters[dglob] = offset + itr[dpos]
-                    pred_logical[dglob] = self.compute_logical(hxr[:, dpos])
-                keep = ~sr
+                    retired = _record_solutions(dglob, hxr[:, dpos], offset + itr[dpos])
+                    keep[dpos[retired]] = False
+                    still_check = dpos[~retired]
+                    if still_check.numel() > 0:
+                        m_p[:, still_check] = base_llr_fp16[:, None]
                 if keep.any():
                     next_idx.append(i_p[keep])
                     next_syn.append(s_p[:, keep])
                     next_llr.append(l_p[:, keep])
                     next_mpost.append(m_p[:, keep])
-                    next_hardx.append(hxr[:, keep])
+                    next_mmin.append((m_min_p if m_min_p is not None else all_mmin[:, start:end])[:, keep])
             offset += relay_iter
             if not next_idx:
                 all_idx = all_idx[:0]
                 all_syn = all_syn[:, :0]
                 all_llr = all_llr[:, :0]
                 all_mpost = all_mpost[:, :0]
-                all_hardx = all_hardx[:, :0]
+                all_mmin = all_mmin[:, :0]
                 break
             all_idx = torch.cat(next_idx, dim=0)
             all_syn = torch.cat(next_syn, dim=1).contiguous()
             all_llr = torch.cat(next_llr, dim=1).contiguous()
             all_mpost = torch.cat(next_mpost, dim=1).contiguous()
-            all_hardx = torch.cat(next_hardx, dim=1).contiguous()
+            all_mmin = torch.cat(next_mmin, dim=1).contiguous()
+
+        # Any shot that found at least 1 valid solution (even if < stop_nconv) is converged!
+        if all_idx.numel() > 0:
+            has_any = n_conv[all_idx] > 0
+            if has_any.any():
+                converged[all_idx[has_any]] = True
+                still_unconv = ~has_any
+                all_idx = all_idx[still_unconv]
+                all_syn = all_syn[:, still_unconv]
+                all_mpost = all_mpost[:, still_unconv]
+                all_mmin = all_mmin[:, still_unconv]
 
         if all_idx.numel() > 0:
             total_iters[all_idx] = offset
-            if snl_peel_steps > 0:
-                res_parts, flip_parts = [], []
-                for start in range(0, int(all_idx.numel()), relay_pack_size):
-                    end = min(start + relay_pack_size, int(all_idx.numel()))
-                    res_p, flip_p, _ = self.extract_satisfied_residual(
-                        all_syn[:, start:end],
-                        all_hardx[:, start:end],
-                        all_mpost[:, start:end],
-                        post_llr_thresh=snl_post_llr_thresh,
-                        peel_steps=snl_peel_steps,
-                    )
-                    res_parts.append(res_p)
-                    flip_parts.append(flip_p)
-                residual_syndromes = torch.cat(res_parts, dim=0)
-                residual_logical_flip = torch.cat(flip_parts, dim=0)
-            else:
-                residual_syndromes = all_syn[self.inv_check_perm].T.bool().contiguous()
-                residual_logical_flip = torch.zeros(
-                    (int(all_idx.numel()), self.num_obs), dtype=torch.bool, device=self.device,
-                )
+            unconv_syndromes = all_syn[self.inv_check_perm].T.bool().contiguous()
+            unconv_min_llr = all_mmin.contiguous()
+            unconv_m_post = all_mpost.contiguous()
         else:
-            residual_syndromes = torch.zeros((0, self.num_checks), dtype=torch.bool, device=self.device)
-            residual_logical_flip = torch.zeros((0, self.num_obs), dtype=torch.bool, device=self.device)
+            unconv_syndromes = torch.zeros((0, self.num_checks), dtype=torch.bool, device=self.device)
+            unconv_min_llr = torch.zeros((self.num_vars, 0), dtype=torch.float16, device=self.device)
+            unconv_m_post = torch.zeros((self.num_vars, 0), dtype=torch.float16, device=self.device)
 
         return {
             "converged": converged,
             "pred_logical": pred_logical,
             "total_iters": total_iters,
+            "best_weight": best_weight,
             "unconv_indices": all_idx,
-            "residual_syndromes": residual_syndromes,
-            "residual_logical_flip": residual_logical_flip,
+            "unconv_syndromes": unconv_syndromes,
+            "unconv_min_llr": unconv_min_llr,
+            "unconv_m_post": unconv_m_post,
         }

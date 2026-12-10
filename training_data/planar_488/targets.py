@@ -81,8 +81,8 @@ def apply_stabilizer_pass_in_place(errors, checks, *, reduce_weight: bool) -> bo
     return changed
 
 
-def stabilizer_pivot_rows(checks: np.ndarray) -> list:
-    """Compile ordered binary row-space pivots shared by CPU and GPU reduction."""
+def clear_stabilizer_only_targets(errors: np.ndarray, checks: np.ndarray) -> np.ndarray:
+    """Map the identity coset to zero using exact binary Gaussian elimination."""
     pivot_rows = {}
     for check in checks:
         row = check.astype(bool)
@@ -95,15 +95,9 @@ def stabilizer_pivot_rows(checks: np.ndarray) -> list:
             row ^= pivot_rows[pivot]
             support = np.flatnonzero(row)
 
+    remainder = errors.copy()
     pivot_entries = pivot_rows.items()
     ordered_pivots = sorted(pivot_entries)
-    return ordered_pivots
-
-
-def clear_stabilizer_only_targets(errors: np.ndarray, checks: np.ndarray) -> np.ndarray:
-    """Map the identity coset to zero using exact binary Gaussian elimination."""
-    remainder = errors.copy()
-    ordered_pivots = stabilizer_pivot_rows(checks)
     for pivot, row in ordered_pivots:
         pivot_values = remainder[..., pivot]
         toggles = pivot_values[..., None] & row

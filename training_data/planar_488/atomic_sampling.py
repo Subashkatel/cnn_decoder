@@ -15,7 +15,11 @@ from training_data.planar_488.atomic_layout import serialize_template_slot_map
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA, AtomicEffectTargets
 from training_data.planar_488.categorical_noise import sample_noise_codes
 from training_data.planar_488.generator import TrainingCase, build_training_case
-from training_data.planar_488.native_corrections import NativeCorrectionLayout
+from training_data.planar_488.native_corrections import (
+    DETERMINISTIC_RECORD_PLACEMENT,
+    RECORD_PLACEMENTS,
+    NativeCorrectionLayout,
+)
 from training_data.planar_488.noise_response import NoiseResponseTable, compile_noise_responses
 
 
@@ -108,6 +112,7 @@ def build_atomic_training_cases(
     embedding=ATOMIC_EMBEDDING,
     template_slot_map=None,
     output_slots=None,
+    record_placement=DETERMINISTIC_RECORD_PLACEMENT,
 ):
     """Build all four memory cases directly from bundled source and Stim responses.
 
@@ -119,13 +124,16 @@ def build_atomic_training_cases(
     """
     if embedding not in ATOMIC_EMBEDDINGS:
         raise ValueError(f"Unsupported atomic embedding: {embedding}")
+    if record_placement not in RECORD_PLACEMENTS:
+        raise ValueError(f"Unsupported record_placement: {record_placement}")
+    deterministic = record_placement == DETERMINISTIC_RECORD_PLACEMENT
     registry = None if embedding == ATOMIC_COLORED_EMBEDDING else GeometryRegistry()
     cases = []
     for basis, phase in MEMORY_CASES:
         physical = build_training_case(distance, rounds, basis, phase, probability)
         response = compile_noise_responses(physical.circuit)
         # Reuse the native input channels; atomic output markers are built separately.
-        input_layout = NativeCorrectionLayout(physical)
+        input_layout = NativeCorrectionLayout(physical, deterministic_tie_break=deterministic)
         targets = AtomicEffectTargets(response)
         context = {"basis": basis, "start_phase": phase}
         layout = AtomicEmbedding(

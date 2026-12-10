@@ -51,6 +51,9 @@ NATIVE_INPUT_CHANNELS = (
 )
 NATIVE_INPUT_COUNT = len(NATIVE_INPUT_CHANNELS)
 NATIVE_CORRECTION_EMBEDDING = "native_measurement_anchors_v1"
+LEGACY_RECORD_PLACEMENT = "legacy"
+DETERMINISTIC_RECORD_PLACEMENT = "deterministic_v2"
+RECORD_PLACEMENTS = (LEGACY_RECORD_PLACEMENT, DETERMINISTIC_RECORD_PLACEMENT)
 
 
 def record_groups(code, phase):
@@ -73,7 +76,7 @@ def record_groups(code, phase):
     return [sorted(group) for group in groups]
 
 
-def place_records(case, phase):
+def place_records(case, phase, *, deterministic_tie_break: bool = True):
     """Assign distinct nearby data anchors within each record output channel."""
     measurement_order = []
     for instruction in case.code.cycles[phase]:
@@ -97,7 +100,13 @@ def place_records(case, phase):
             centers.append((row, column))
         offsets = np.array(centers)[:, None] - data_sites[None]
         squared_distances = np.sum(offsets ** 2, axis=2)
-        record_rows, anchors = linear_sum_assignment(squared_distances)
+        if deterministic_tie_break:
+            # Break equidistant ties using only local relative offsets so interior record
+            # placements stay invariant across code distances d = 4L - 1.
+            cost = squared_distances + 1e-7 * offsets[..., 0] + 1e-9 * offsets[..., 1]
+        else:
+            cost = squared_distances
+        record_rows, anchors = linear_sum_assignment(cost)
         if len(record_rows) != len(records):
             raise ValueError("Not enough distinct anchors for native measurement records")
         head, presence = RECORD_CHANNELS[group_index]
@@ -119,8 +128,9 @@ class NativeCorrectionLayout:
     of `detector_effects` and `logical_effects` describe the complete action.
     """
 
-    def __init__(self, case):
+    def __init__(self, case, *, deterministic_tie_break: bool = True):
         self.case = case
+        self.deterministic_tie_break = bool(deterministic_tie_break)
         boundaries = case.rounds + 1
         height, width = case.layout.shape
         self.base_inputs = np.zeros((NATIVE_INPUT_COUNT, boundaries, height, width), dtype=np.float32)
@@ -171,7 +181,9 @@ class NativeCorrectionLayout:
         placements = []
         maximum_offset = 0.
         for phase in (0, 1):
-            phase_placements, offset = place_records(self.case, phase)
+            phase_placements, offset = place_records(
+                self.case, phase, deterministic_tie_break=self.deterministic_tie_break,
+            )
             placements.append(phase_placements)
             maximum_offset = max(maximum_offset, offset)
         record_positions = []

@@ -19,6 +19,6 @@ export MKL_NUM_THREADS=1
 export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
 TRAINING_PYTHON="${TRAINING_PYTHON:-$PWD/.venv/bin/python}"
-timeout --signal=TERM --kill-after=15s 2520s \
+timeout --signal=TERM --kill-after=30s 2640s \
     srun --cpu-bind=cores "$TRAINING_PYTHON" -u -B \
     -m training_data.planar_488.jobs.prepare_atomic_comparison "$@"

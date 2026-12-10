@@ -19,6 +19,6 @@ export MKL_NUM_THREADS=1
 export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
 GPU_CLEANUP_PYTHON="${GPU_CLEANUP_PYTHON:-$PWD/.venv-gpu-cleanup/bin/python}"
-timeout --signal=TERM --kill-after=15s 2520s \
+timeout --signal=TERM --kill-after=30s 2640s \
     srun --cpu-bind=cores "$GPU_CLEANUP_PYTHON" -u -B \
     -m training_data.planar_488.jobs.compare_atomic "$@"
