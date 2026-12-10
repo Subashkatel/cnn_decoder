@@ -123,7 +123,8 @@ def estimate_head_priors(batches) -> np.ndarray:
 
 
 def save_checkpoint(path: Path, model, optimizer, step: int, configuration: dict,
-                    *, inference_model=None, checkpoint_format: CheckpointFormat | None = None) -> None:
+                    *, inference_model=None, checkpoint_format: CheckpointFormat | None = None,
+                    template_palette: dict | None = None) -> None:
     """Save optimizer and RNG state as well as weights, using an atomic rename."""
     expected_format = expected_checkpoint_format(configuration, checkpoint_format)
     checkpoint = {
@@ -137,6 +138,8 @@ def save_checkpoint(path: Path, model, optimizer, step: int, configuration: dict
     }
     if inference_model is not None:
         checkpoint["inference_model"] = inference_model.state_dict()
+    if template_palette is not None:
+        checkpoint["template_palette"] = template_palette
     model_parameters = model.parameters()
     parameter = next(model_parameters)
     if parameter.is_cuda:

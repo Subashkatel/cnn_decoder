@@ -1,6 +1,32 @@
 """Bind atomic checkpoints to circuit effects, source classes and input geometry."""
 
-from training_data.planar_488.native_setup_cache import array_fingerprint
+import hashlib
+
+
+from training_data.planar_488.atomic_layout import ATOMIC_COLORED_EMBEDDING, deserialize_template_slot_map
+from training_data.planar_488.native_corrections import NATIVE_INPUT_COUNT
+
+
+def array_fingerprint(values) -> dict:
+    digest = hashlib.sha256(values.tobytes()).hexdigest()
+    return {"shape": list(values.shape), "dtype": str(values.dtype), "sha256": digest}
+
+
+def require_compatible_palette(saved_palette: dict, cases) -> None:
+    """Verify every case's colored slots match a universal checkpoint's template palette."""
+    if not cases:
+        raise ValueError("Universal palette validation requires at least one case")
+    template_slot, slot_count = deserialize_template_slot_map(saved_palette)
+    for case in cases:
+        if case.embedding != ATOMIC_COLORED_EMBEDDING:
+            raise ValueError("Universal palette checkpoints require colored atomic cases")
+        if case.output_slots != slot_count:
+            raise ValueError("Case output slot count differs from universal palette")
+        if case.input_layout.base_inputs.shape[0] != NATIVE_INPUT_COUNT:
+            raise ValueError("Case input channel count differs from NATIVE_INPUT_COUNT")
+        for class_index, template in case.layout.templates.items():
+            if template_slot.get(template) != int(case.layout.marker_positions[class_index, 0]):
+                raise ValueError("Case template slot assignment differs from universal palette")
 
 
 def require_same_case_meanings(source_cases, requested_cases):

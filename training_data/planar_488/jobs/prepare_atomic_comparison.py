@@ -16,14 +16,26 @@ from training_data.planar_488.atomic_comparison import validate_atomic_final_sel
 from training_data.planar_488.atomic_inference import AtomicPredecoder, apply_atomic_complete_only
 from training_data.planar_488.atomic_inference import apply_atomic_threshold, atomic_class_probabilities
 from training_data.planar_488.atomic_inference import read_atomic_checkpoint
+from training_data.planar_488.atomic_layout import deserialize_template_slot_map
 from training_data.planar_488.atomic_sampling import MEMORY_CASES, build_atomic_training_cases
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
 from training_data.planar_488.comparison import read_prepared_case
+from training_data.planar_488.dependencies import NOAH_SOURCE_DIRECTORY, NVIDIA_SOURCE_DIRECTORY
 from training_data.planar_488.gpu_noise import GpuNoiseSampler
-from training_data.planar_488.jobs.prepare_native_comparison import preparation_source_hashes
 from training_data.planar_488.jobs.runtime import configure_precision, environment_record, require_cuda_allocation
 from training_data.planar_488.native_execution import NATIVE_INFERENCE_PRECISIONS
-from training_data.reports import file_hash, recorded_attempt, write_report
+from training_data.paths import PACKAGE_ROOT
+from training_data.reports import file_hash, recorded_attempt, source_tree_hash, write_report
+
+
+def preparation_source_hashes():
+    """Identify the executable source used to prepare every physical case."""
+    directories = {
+        "training_data": PACKAGE_ROOT,
+        "noah": NOAH_SOURCE_DIRECTORY,
+        "nvidia": NVIDIA_SOURCE_DIRECTORY,
+    }
+    return {name: source_tree_hash(directory) for name, directory in directories.items()}
 
 
 def requested_checkpoints(arguments, selection):
@@ -335,20 +347,33 @@ def run(arguments):
         if report["status"] == "prepared":
             return 0
     with recorded_attempt(report_path, report), budget.handle_signals():
-        cases_by_embedding = {
-            embedding: build_atomic_training_cases(
-                arguments.distance, arguments.rounds, arguments.probability, embedding=embedding,
-            )
-            for embedding in embeddings
-        }
-        cases = cases_by_embedding[embeddings[0]]
+        cases_by_key = {}
         models = []
         for entry in entries:
+            saved = read_atomic_checkpoint(entry["path"], None, "cpu")
+            saved_palette = saved.get("template_palette")
+            palette_sha = saved_palette.get("sha256") if saved_palette is not None else None
+            key = (entry["embedding"], palette_sha)
+            if key not in cases_by_key:
+                if saved_palette is not None:
+                    template_slot, slot_count = deserialize_template_slot_map(saved_palette)
+                    cases_by_key[key] = build_atomic_training_cases(
+                        arguments.distance, arguments.rounds, arguments.probability,
+                        embedding=entry["embedding"],
+                        template_slot_map=template_slot,
+                        output_slots=slot_count,
+                    )
+                else:
+                    cases_by_key[key] = build_atomic_training_cases(
+                        arguments.distance, arguments.rounds, arguments.probability,
+                        embedding=entry["embedding"],
+                    )
             model = AtomicPredecoder.from_checkpoint(
-                entry["path"], device, cases=cases_by_embedding[entry["embedding"]],
+                entry["path"], device, cases=cases_by_key[key],
                 inference_precision=inference_precision,
             )
             models.append(model)
+        cases = next(iter(cases_by_key.values()))
         configure_precision(tf32=arguments.tf32)
         warmed = [set() for entry in entries]
         for index, case in enumerate(cases):

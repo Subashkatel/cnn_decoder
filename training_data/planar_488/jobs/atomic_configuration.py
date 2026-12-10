@@ -1,17 +1,19 @@
 """Recorded whole-effect training settings and independent sample streams."""
 
 from dataclasses import asdict, dataclass
-from functools import lru_cache
 
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING, ATOMIC_EMBEDDINGS
 from training_data.planar_488.atomic_model import ATOMIC_MODEL_PROFILES
+from training_data.planar_488.atomic_sampling import MEMORY_CASES
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
-from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
 from training_data.planar_488.learning import CheckpointFormat
 from training_data.planar_488.optimization import validate_optimizer_options
 
 
 ATOMIC_CHECKPOINT_FORMAT = CheckpointFormat(ATOMIC_TARGET_SCHEMA, ATOMIC_EMBEDDING)
+SAMPLE_STREAMS = ("training", "loss_validation", "calibration", "selection", "test", "torch")
+STREAM_SEED_SPACING = 1_000_000_000
+CASE_SEED_SPACING = 100_000_000
 
 
 def atomic_checkpoint_format(embedding: str = ATOMIC_EMBEDDING) -> CheckpointFormat:
@@ -19,12 +21,6 @@ def atomic_checkpoint_format(embedding: str = ATOMIC_EMBEDDING) -> CheckpointFor
     if embedding not in ATOMIC_EMBEDDINGS:
         raise ValueError(f"Unsupported atomic embedding: {embedding}")
     return CheckpointFormat(ATOMIC_TARGET_SCHEMA, embedding)
-
-
-@lru_cache(maxsize=4)
-def _seed_layout(seed_base):
-    """Reuse the established six disjoint streams without native target semantics."""
-    return NativeTrainingConfiguration(seed_base=seed_base)
 
 
 @dataclass(frozen=True)
@@ -61,7 +57,9 @@ class AtomicTrainingConfiguration:
 
     def __post_init__(self):
         validate_optimizer_options(self)
-        _seed_layout(self.seed_base)
+        final_seed = self.seed_base + len(SAMPLE_STREAMS) * STREAM_SEED_SPACING - 1
+        if not 0 <= self.seed_base <= final_seed < 2**64:
+            raise ValueError("Reserved sample streams must fit unsigned 64-bit seeds")
         if self.embedding not in ATOMIC_EMBEDDINGS:
             raise ValueError(f"Unsupported atomic embedding: {self.embedding}")
         if self.model_profile not in ATOMIC_MODEL_PROFILES:
@@ -70,7 +68,7 @@ class AtomicTrainingConfiguration:
             raise ValueError("Native distances must be 3, 7, 11, ...")
         if self.rounds < 1 or self.batch_size < 1 or self.loss_validation_shots < 1:
             raise ValueError("Rounds, batch size and validation shots must be positive")
-        if not 0 < self.steps < 1_000_000_000:
+        if not 0 < self.steps < STREAM_SEED_SPACING:
             raise ValueError("Steps must fit the reserved training stream")
         if not 0 < self.training_probability <= .2:
             raise ValueError("Training probability must be in (0, .2] for SI1000")
@@ -84,8 +82,18 @@ class AtomicTrainingConfiguration:
 
     def sample_seed(self, stream, *, case_index=0, offset=0):
         """Use a global step for training and a case/chunk index for evaluation."""
-        layout = _seed_layout(self.seed_base)
-        return layout.sample_seed(stream, case_index=case_index, offset=offset)
+        if stream not in SAMPLE_STREAMS:
+            raise ValueError("Unknown sample stream")
+        if not 0 <= case_index < len(MEMORY_CASES):
+            raise ValueError("Unknown basis/phase case index")
+        if stream == "training":
+            if case_index != 0 or not 0 <= offset < STREAM_SEED_SPACING:
+                raise ValueError("Training uses one global step stream across all cases")
+        elif not 0 <= offset < CASE_SEED_SPACING:
+            raise ValueError("Chunk offset exceeds its reserved case seed stream")
+        stream_index = SAMPLE_STREAMS.index(stream)
+        stream_start = self.seed_base + stream_index * STREAM_SEED_SPACING
+        return stream_start + case_index * CASE_SEED_SPACING + offset
 
 
 def record_atomic_configuration(configuration):

@@ -79,9 +79,7 @@ batches and does not read this NPZ. NumPy and CUDA use separate random streams.
 Keep larger exports inside a compute allocation. Generated files remain local
 and are ignored. Use `python -m training_data atomic-training --help` for options.
 
-`native-training` exports the separate four-head native format. Use it with the
-native trainer, rather than the atomic class trainer. `noah-training` exports
-the older six-input format.
+`noah-training` exports the compact-anchor data format used by the round-local trainer.
 
 ## Code and tests
 
@@ -240,64 +238,15 @@ returns exit 75, rerun the same command with `--resume`. Preparation saves whole
 cases; cleanup saves whole decoder batches. Never redraw trials or reset output
 directories to continue a partially completed comparison.
 
-## Native whole-fault GPU training on Della
-
-```bash
-sbatch scripts/train_native.sbatch --model-profile compact_context
-```
-
-This trains the nine-input native correction model on fresh full-noise GPU
-samples and saves resumable checkpoints under `.runtime/native/`. Use
-`wide_context` for the wider model. See the
-[native training guide](training_data/planar_488/README.md#train-native-whole-fault-targets)
-for continuation and the target semantics. Cleanup selection and final testing
-are separate from this training command.
-
-Large physical response tables automatically use sparse GPU storage. Training
-reports record the chosen format and table memory. Source compilation and model
-memory remain part of the job budget.
-
-For propagated-round training, the optional
-[CPU setup cache](training_data/planar_488/README.md#prepare-native-setup)
-compiles and verifies deterministic tables before reserving a GPU. Training
-continues to sample fresh faults. Cache files stay under `.runtime/`.
-
-## Select and test native GPU cleanup
-
-Install the separate GPU cleanup environment, then submit the complete native
-training and comparison workflow:
-
-```bash
-bash scripts/setup_gpu_cleanup.sh
-python scripts/submit_native_loop.py
-```
-
-The launcher freezes source and submits GPU training followed by a dependent
-GPU comparison job. Each job uses one GPU and one CPU, with a 45-minute limit.
-The comparison selects a checkpoint and thresholds using validation data, then
-generates a separate final cohort. It reports cleanup alone, the recommended
-pipeline, and the best active neural candidate, including inference and transfer
-costs. Bypass remains eligible when neural corrections do not help.
-
-To compare a completed native training run directly:
-
-```bash
-sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
-```
-
-See the [native comparison guide](training_data/planar_488/README.md#select-and-test-native-cleanup)
-for output paths, separate phase commands, and statistical limits. These GPU
-jobs do not reserve a CPU reference job. Tesseract remains available separately.
-
-## Older round-local tools
+## Deferred round-local (v5) and round-local tools
 
 The `submit_planar_pilot.py` and `submit_training_loop.py` launchers use the
-older round-local targets and six-input checkpoints. Their Tesseract, CPU
-BP+LSD, and GPU comparisons remain available for reproducing those experiments.
-`python -m training_data noah-training` exports that older six-input format.
+compact 8-input (`phase_0`/`phase_1`) four-head targets (`deferred_round_local`
+or `round_local`). Their Tesseract, CPU BP+LSD, and GPU comparisons remain
+available alongside the atomic complete-effect pipeline.
+`python -m training_data noah-training` exports that 8-input format.
 See the [round-local guide](training_data/planar_488/README.md#train-and-evaluate-older-round-local-targets-in-separate-jobs).
-Native checkpoint formats are checked explicitly and cannot be interchanged
-with those older models.
+Atomic and v5 checkpoint formats are checked explicitly and cannot be interchanged.
 
 Keep datasets, checkpoints, downloaded bundles, job logs, experiment reports,
 and machine-specific settings local. Work on separate branches and use pull

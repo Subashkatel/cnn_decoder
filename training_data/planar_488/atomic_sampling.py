@@ -1,13 +1,17 @@
 """Combine Noah's physical circuits with whole-effect class labels and local outputs."""
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import ClassVar
 
 import numpy as np
 
 from training_data.planar_488.atomic_layout import ATOMIC_COLORED_EMBEDDING, ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDINGS, AtomicEmbedding
-from training_data.planar_488.atomic_layout import GeometryRegistry, assign_colored_slots
+from training_data.planar_488.atomic_layout import GeometryRegistry, UNIVERSAL_PALETTE_DISTANCES
+from training_data.planar_488.atomic_layout import UNIVERSAL_PALETTE_ROUNDS, apply_template_slot_map
+from training_data.planar_488.atomic_layout import assign_colored_slots, build_template_slot_map
+from training_data.planar_488.atomic_layout import serialize_template_slot_map
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA, AtomicEffectTargets
 from training_data.planar_488.categorical_noise import sample_noise_codes
 from training_data.planar_488.generator import TrainingCase, build_training_case
@@ -96,16 +100,26 @@ class AtomicTrainingCase:
         return self.targets.erase_true_classes(source_codes, full)
 
 
-def build_atomic_training_cases(distance, rounds, probability, *, embedding=ATOMIC_EMBEDDING):
+def build_atomic_training_cases(
+    distance,
+    rounds,
+    probability,
+    *,
+    embedding=ATOMIC_EMBEDDING,
+    template_slot_map=None,
+    output_slots=None,
+):
     """Build all four memory cases directly from bundled source and Stim responses.
 
     CPU setup compiles physical responses and complete source correction
     classes. Every returned case uses the same output channel count, with its
     own valid class positions. Physical noise and all native flag inputs remain.
+    When template_slot_map is provided with ATOMIC_COLORED_EMBEDDING, the
+    canonical cross-distance slot palette is applied directly.
     """
     if embedding not in ATOMIC_EMBEDDINGS:
         raise ValueError(f"Unsupported atomic embedding: {embedding}")
-    registry = GeometryRegistry()
+    registry = None if embedding == ATOMIC_COLORED_EMBEDDING else GeometryRegistry()
     cases = []
     for basis, phase in MEMORY_CASES:
         physical = build_training_case(distance, rounds, basis, phase, probability)
@@ -131,7 +145,12 @@ def build_atomic_training_cases(distance, rounds, probability, *, embedding=ATOM
         )
         cases.append(case)
     if embedding == ATOMIC_COLORED_EMBEDDING:
-        common_output_slots = assign_colored_slots([case.layout for case in cases])
+        if template_slot_map is not None:
+            common_output_slots = apply_template_slot_map(
+                [case.layout for case in cases], template_slot_map, slot_count=output_slots,
+            )
+        else:
+            common_output_slots = assign_colored_slots([case.layout for case in cases])
     else:
         if registry.conflicting_keys:
             conflict_count = len(registry.conflicting_keys)
@@ -140,3 +159,27 @@ def build_atomic_training_cases(distance, rounds, probability, *, embedding=ATOM
     if common_output_slots == 0:
         raise ValueError("The physical setup has no eligible local correction classes")
     return [replace(case, output_slots=common_output_slots) for case in cases]
+
+
+@lru_cache(maxsize=4)
+def build_universal_template_palette(
+    distances=UNIVERSAL_PALETTE_DISTANCES,
+    rounds=UNIVERSAL_PALETTE_ROUNDS,
+    probability=0.001,
+):
+    """Build the canonical universal template -> slot palette covering all d = 4L - 1 >= 7, r >= 3."""
+    all_layouts = []
+    for distance in distances:
+        for basis, phase in MEMORY_CASES:
+            physical = build_training_case(distance, rounds, basis, phase, probability)
+            response = compile_noise_responses(physical.circuit)
+            input_layout = NativeCorrectionLayout(physical)
+            targets = AtomicEffectTargets(response)
+            layout = AtomicEmbedding(
+                targets, input_layout.detector_positions, input_layout.base_inputs,
+                None, {"basis": basis, "start_phase": phase}, radius=6,
+            )
+            all_layouts.append(layout)
+    template_slot, slot_count = build_template_slot_map(all_layouts)
+    serialized = serialize_template_slot_map(template_slot, slot_count=slot_count)
+    return template_slot, slot_count, serialized

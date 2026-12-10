@@ -6,8 +6,16 @@ import math
 
 import torch
 
-from training_data.planar_488.atomic_identity import case_fingerprints, require_same_case_meanings
-from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
+from training_data.planar_488.atomic_identity import (
+    case_fingerprints,
+    require_compatible_palette,
+    require_same_case_meanings,
+)
+from training_data.planar_488.atomic_layout import (
+    ATOMIC_COLORED_EMBEDDING,
+    ATOMIC_EMBEDDING,
+    deserialize_template_slot_map,
+)
 from training_data.planar_488.atomic_model import build_atomic_predecoder, output_slot_priors
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 from training_data.planar_488.gpu_atomic_actions import GpuAtomicActionMap
@@ -125,32 +133,82 @@ class AtomicPredecoder:
             self.actions[identity] = GpuAtomicActionMap(case, self.device)
 
     @classmethod
-    def from_checkpoint(cls, checkpoint, device="cuda:0", *, cases=None, inference_precision="fp32"):
-        """Load known physics or reuse compatible cases with another noise probability.
+    def from_checkpoint(
+        cls,
+        checkpoint,
+        device="cuda:0",
+        *,
+        cases=None,
+        distance=None,
+        rounds=None,
+        probability=None,
+        inference_precision="fp32",
+    ):
+        """Load known physics, or apply a universal-palette checkpoint to any target distance.
 
         Supplied cases avoid repeated compilation when several models decode
-        the same physical cohort. All detector and correction meanings must
-        agree with the checkpoint, even when the noise probability differs.
+        the same physical cohort. Legacy single-distance checkpoints enforce
+        exact case meaning agreement; universal-palette checkpoints validate
+        against their embedded template_palette and load seamlessly at unseen d.
         """
         saved = read_atomic_checkpoint(checkpoint, None, "cpu")
         settings = dict(saved["configuration"])
-        expected_cases = settings.pop("atomic_cases")
+        expected_cases = settings.pop("atomic_cases", None)
+        expected_palette_sha = settings.pop("template_palette_sha256", None)
         settings.setdefault("embedding", saved.get("embedding", ATOMIC_EMBEDDING))
         configuration = AtomicTrainingConfiguration(**settings)
-        if cases is None:
-            cases = build_atomic_training_cases(
-                configuration.distance, configuration.rounds, configuration.training_probability,
-                embedding=configuration.embedding,
+        saved_palette = saved.get("template_palette")
+
+        if expected_palette_sha is not None and saved_palette is None:
+            raise ValueError("Checkpoint configuration declares a universal palette, but template_palette is missing")
+
+        if saved_palette is not None:
+            if expected_palette_sha is not None and saved_palette.get("sha256") != expected_palette_sha:
+                raise ValueError("Checkpoint configuration palette digest disagrees with saved template_palette")
+            template_slot, slot_count = deserialize_template_slot_map(saved_palette)
+            if cases is None:
+                target_d = configuration.distance if distance is None else int(distance)
+                target_r = (
+                    (target_d if distance is not None else configuration.rounds)
+                    if rounds is None else int(rounds)
+                )
+                target_p = configuration.training_probability if probability is None else float(probability)
+                cases = build_atomic_training_cases(
+                    target_d, target_r, target_p,
+                    embedding=ATOMIC_COLORED_EMBEDDING,
+                    template_slot_map=template_slot,
+                    output_slots=slot_count,
+                )
+            else:
+                require_compatible_palette(saved_palette, cases)
+            model = build_atomic_predecoder(
+                cases[0].physical_case.distance, cases[0].physical_case.rounds,
+                slot_count, head_priors=None, model_profile=configuration.model_profile,
             )
-            if case_fingerprints(cases) != expected_cases:
-                raise ValueError("Checkpoint physical responses or atomic class markers changed")
         else:
-            require_same_case_meanings(expected_cases, case_fingerprints(cases))
-        priors = output_slot_priors(cases)
-        model = build_atomic_predecoder(
-            configuration.distance, configuration.rounds, cases[0].output_slots, priors,
-            model_profile=configuration.model_profile,
-        )
+            if cases is None:
+                if (
+                    (distance is not None and int(distance) != configuration.distance)
+                    or (rounds is not None and int(rounds) != configuration.rounds)
+                    or (probability is not None and not math.isclose(float(probability), configuration.training_probability, rel_tol=1e-9))
+                ):
+                    raise ValueError(
+                        "Legacy single-distance checkpoints cannot override distance, rounds, or probability without explicit cases"
+                    )
+                cases = build_atomic_training_cases(
+                    configuration.distance, configuration.rounds, configuration.training_probability,
+                    embedding=configuration.embedding,
+                )
+                if case_fingerprints(cases) != expected_cases:
+                    raise ValueError("Checkpoint physical responses or atomic class markers changed")
+            else:
+                require_same_case_meanings(expected_cases, case_fingerprints(cases))
+            priors = output_slot_priors(cases)
+            model = build_atomic_predecoder(
+                configuration.distance, configuration.rounds, cases[0].output_slots, priors,
+                model_profile=configuration.model_profile,
+            )
+
         model.load_state_dict(saved["inference_model"])
         configure_precision(tf32=configuration.tf32)
         return cls(model, cases, device, inference_precision=inference_precision)

@@ -28,6 +28,54 @@ class ModelProfile:
     num_blocks: int = 0
     bottleneck_ratio: int = 2
     plain_stem: bool = False
+    norm: str = "batch"
+
+
+class ChannelLayerNorm3d(torch.nn.Module):
+    """Voxel-local channel LayerNorm over dim=1; strictly translation- and grid-size-invariant."""
+
+    def __init__(self, num_channels: int, eps: float = 1e-5):
+        super().__init__()
+        self.num_channels = int(num_channels)
+        self.eps = float(eps)
+        self.weight = torch.nn.Parameter(torch.ones(self.num_channels))
+        self.bias = torch.nn.Parameter(torch.zeros(self.num_channels))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x_cl = x.permute(0, 2, 3, 4, 1)
+        y_cl = functional.layer_norm(
+            x_cl.float(), (self.num_channels,),
+            self.weight.float(), self.bias.float(), self.eps,
+        ).to(dtype=x.dtype)
+        return y_cl.permute(0, 4, 1, 2, 3)
+
+
+def replace_batchnorm3d(model: torch.nn.Module, norm: str) -> torch.nn.Module:
+    """Swap BatchNorm3d layers for voxel-local ChannelLayerNorm3d or Identity without editing third_party."""
+    if norm == "batch":
+        return model
+    if norm not in ("channel_ln", "none"):
+        raise ValueError(f"Unsupported normalization mode: {norm}")
+
+    # For PreDecoderModelMemory_v2, never apply channel LayerNorm across independent output logits.
+    final_logit_bn = None
+    if hasattr(model, "layers") and len(model.layers) > 0:
+        last_block = model.layers[-1]
+        if hasattr(last_block, "conv2") and isinstance(last_block.conv2[-1], torch.nn.BatchNorm3d):
+            final_logit_bn = last_block.conv2[-1]
+
+    def _swap(module: torch.nn.Module) -> None:
+        for name, child in list(module.named_children()):
+            if isinstance(child, torch.nn.BatchNorm3d):
+                if child is final_logit_bn or norm == "none":
+                    setattr(module, name, torch.nn.Identity())
+                else:
+                    setattr(module, name, ChannelLayerNorm3d(child.num_features, eps=child.eps))
+            else:
+                _swap(child)
+
+    _swap(model)
+    return model
 
 
 MODEL_PROFILES = {
@@ -93,6 +141,31 @@ MODEL_PROFILES = {
         bottleneck_ratio=2,
         plain_stem=True,
     ),
+    # Cross-distance invariant variants (voxel-local ChannelLayerNorm3d, zero BN drift).
+    "resnet_rf13_ln": ModelProfile(
+        filters=(128, 128, 128, 128, 128, HEAD_COUNT),
+        kernels=(3, 3, 3, 3, 3, 3),
+        activation="gelu",
+        dropout=0.0,
+        backbone="v2",
+        norm="channel_ln",
+    ),
+    "resnet_wide_rf13_ln": ModelProfile(
+        filters=(192, 192, 192, 192, 192, HEAD_COUNT),
+        kernels=(3, 3, 3, 3, 3, 3),
+        activation="gelu",
+        dropout=0.0,
+        backbone="v2",
+        norm="channel_ln",
+    ),
+    "cascade_rf13_ln": ModelProfile(
+        backbone="cascade",
+        embed_dim=256,
+        num_blocks=6,
+        bottleneck_ratio=2,
+        plain_stem=True,
+        norm="channel_ln",
+    ),
 }
 
 
@@ -123,7 +196,10 @@ def build_predecoder(
                 plain_stem=selected_profile.plain_stem,
             ),
         )
-        return predecoder_module.PreDecoderModelMemory_Cascade(configuration)
+        return replace_batchnorm3d(
+            predecoder_module.PreDecoderModelMemory_Cascade(configuration),
+            selected_profile.norm,
+        )
     filters = list(selected_profile.filters)
     filters[-1] = output_channels
     kernels = list(selected_profile.kernels)
@@ -142,7 +218,10 @@ def build_predecoder(
     )
     if selected_profile.backbone == "v2":
         predecoder_module = load_nvidia_module("model.predecoder")
-        return predecoder_module.PreDecoderModelMemory_v2(configuration)
+        return replace_batchnorm3d(
+            predecoder_module.PreDecoderModelMemory_v2(configuration),
+            selected_profile.norm,
+        )
     predecoder_class = load_nvidia_predecoder()
     return predecoder_class(configuration)
 
@@ -159,7 +238,12 @@ def initialize_output_bias(model: torch.nn.Module, head_priors: np.ndarray) -> N
             model.output_projection.bias.copy_(prior_tensor)
         elif hasattr(model, "layers"):
             last_block = model.layers[-1]
-            last_block.conv2[-1].bias.copy_(prior_tensor)
+            target_layer = (
+                last_block.conv2[0]
+                if isinstance(last_block.conv2[-1], torch.nn.Identity)
+                else last_block.conv2[-1]
+            )
+            target_layer.bias.copy_(prior_tensor)
             if isinstance(last_block.skip, torch.nn.Conv3d) and last_block.skip.bias is not None:
                 last_block.skip.bias.zero_()
         else:

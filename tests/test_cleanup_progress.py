@@ -51,11 +51,11 @@ def detector_fixture():
 
 
 class CleanupProgressTests(unittest.TestCase):
-    def test_native_cleanup_cli_does_not_require_the_training_framework(self):
+    def test_atomic_cleanup_cli_does_not_require_the_training_framework(self):
         program = (
             "import runpy, sys; sys.modules['torch'] = None; "
-            "sys.argv = ['compare_native', '--help']; "
-            "runpy.run_module('training_data.planar_488.jobs.compare_native', run_name='__main__')"
+            "sys.argv = ['compare_atomic', '--help']; "
+            "runpy.run_module('training_data.planar_488.jobs.compare_atomic', run_name='__main__')"
         )
         completed = subprocess.run(
             [sys.executable, "-B", "-c", program], capture_output=True,

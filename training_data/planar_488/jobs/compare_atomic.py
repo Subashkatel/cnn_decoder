@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+import numpy as np
+
 from training_data.budget import RunBudget
 from training_data.planar_488.atomic_comparison import ATOMIC_COMPARISON_SCHEMA
 from training_data.planar_488.atomic_comparison import record_atomic_choices, validate_atomic_arrays
@@ -13,9 +15,55 @@ from training_data.planar_488.atomic_comparison import validate_atomic_final_sel
 from training_data.planar_488.cleanup_progress import CleanupProgress, ComparisonStopped
 from training_data.planar_488.comparison import read_prepared_case
 from training_data.planar_488.jobs.compare_gpu_cleanup import evaluate_choice, select_on_validation
-from training_data.planar_488.jobs.compare_native import comparison_binding, verify_shared_cohort
 from training_data.planar_488.nvidia_cleanup import PRESETS
-from training_data.reports import file_hash, recorded_attempt
+from training_data.reports import file_hash, recorded_attempt, source_tree_hash
+
+
+def verify_shared_cohort(directory, prepared, phase):
+    """Compare other checkpoints against the reference's physical histories."""
+    checkpoints = prepared["checkpoints"]
+    reference = checkpoints[0]
+    other_checkpoints = checkpoints[1:]
+    if not other_checkpoints:
+        return
+    for index, case in enumerate(reference[phase]):
+        _, original_arrays = read_prepared_case(directory, reference, case)
+        for checkpoint in other_checkpoints:
+            candidate = checkpoint[phase][index]
+            fields = ("basis", "start_phase", "shots", "seed", "chunk_size", "circuit_sha256")
+            if any(candidate[field] != case[field] for field in fields):
+                raise ValueError("Checkpoints do not share the same physical cohort")
+            _, arrays = read_prepared_case(directory, checkpoint, candidate)
+            np.testing.assert_array_equal(arrays["original_detectors"], original_arrays["original_detectors"])
+            np.testing.assert_array_equal(arrays["original_logical"], original_arrays["original_logical"])
+
+
+def comparison_binding(arguments, report):
+    """Reject continuation across changed inputs, executable source or backend files."""
+    distribution = importlib.metadata.distribution("cudaq-qec-cu12")
+    backend_files = {}
+    for relative_path in distribution.files:
+        source_file = Path(relative_path)
+        if source_file.parts[0] != "cudaq_qec" or source_file.suffix not in (".so", ".py"):
+            continue
+        path = distribution.locate_file(relative_path)
+        backend_files[str(relative_path)] = file_hash(path)
+    if not backend_files:
+        raise RuntimeError("Cannot bind cleanup progress to the installed backend")
+    import cupy
+
+    return {
+        "phase": arguments.phase,
+        "prepared_sha256": report["prepared_sha256"],
+        "selection_sha256": file_hash(arguments.selection) if arguments.selection is not None else None,
+        "presets": arguments.presets if arguments.phase == "select" else None,
+        "source_sha256": source_tree_hash(Path(__file__).resolve().parents[2]),
+        "backend_files_sha256": backend_files,
+        "decoder_version": report["decoder_version"],
+        "gpu": report["gpu"], "numpy": np.__version__, "cupy": cupy.__version__,
+        "cuda_runtime": cupy.cuda.runtime.runtimeGetVersion(),
+        "cuda_driver": cupy.cuda.runtime.driverGetVersion(),
+    }
 
 
 def run(arguments):

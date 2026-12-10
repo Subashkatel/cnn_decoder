@@ -141,34 +141,33 @@ matching [Appendix A of his paper](https://arxiv.org/pdf/2609.21376v3#page=14).
 [NVIDIA's Section IV](https://arxiv.org/pdf/2607.10058v1#page=9) uses a different
 circuit-noise model, so equal `p` values do not imply equal training conditions.
 
-## Read the native path in this order
+## Read the codebase in this order
 
-1. [`native_sampling.py`](native_sampling.py) combines the physical circuit,
-   native action map, and chosen target protocol. `GpuNativeSampler` in
-   [`gpu_native_sampling.py`](gpu_native_sampling.py) runs the same stages on CUDA.
-2. [`code.py`](code.py) and [`generator.py`](generator.py) define native qubit
+1. [`code.py`](code.py) and [`generator.py`](generator.py) define native qubit
    order, CSS algebra, the circuit, and its noiseless measurement reference.
-3. [`noise_response.py`](noise_response.py) compiles physical source effects;
-   [`native_propagation.py`](native_propagation.py) observes the boundary frames
-   used by the complete-source experimental targets.
-4. [`native_corrections.py`](native_corrections.py) defines the nine inputs,
-   four output channels, inference mask, and full detector/logical corrections.
-5. [`whole_fault_targets.py`](whole_fault_targets.py) owns the default labels.
-   The [experimental complete-source guide](#experimental-complete-source-round-targets)
-   explains the alternative round-target compiler and its separate schema.
-6. [`model.py`](model.py), [`learning.py`](learning.py), and
-   [`jobs/train_native.py`](jobs/train_native.py) own the CNN, masked loss,
-   GPU optimizer steps, and resumable training.
-7. [`native_inference.py`](native_inference.py) produces residual detectors;
-   [`jobs/prepare_native_comparison.py`](jobs/prepare_native_comparison.py) and
-   [`jobs/compare_native.py`](jobs/compare_native.py) select on validation and
-   evaluate a frozen choice on fresh trials with GPU cleanup.
+2. [`noise_response.py`](noise_response.py) and [`categorical_noise.py`](categorical_noise.py)
+   compile exact physical source effects and correlated Pauli outcomes.
+3. **Atomic complete-effect pipeline:** [`atomic_targets.py`](atomic_targets.py),
+   [`atomic_layout.py`](atomic_layout.py), [`atomic_sampling.py`](atomic_sampling.py),
+   [`gpu_atomic_sampling.py`](gpu_atomic_sampling.py), [`gpu_atomic_actions.py`](gpu_atomic_actions.py),
+   [`atomic_model.py`](atomic_model.py), [`atomic_inference.py`](atomic_inference.py),
+   [`jobs/train_atomic.py`](jobs/train_atomic.py), [`jobs/prepare_atomic_comparison.py`](jobs/prepare_atomic_comparison.py),
+   and [`jobs/compare_atomic.py`](jobs/compare_atomic.py).
+4. **Soft-prior GPU BP and fast inference:** [`soft_handoff.py`](soft_handoff.py),
+   [`triton_bp.py`](triton_bp.py), [`fast_inference.py`](fast_inference.py), and
+   [`nvidia_cleanup.py`](nvidia_cleanup.py).
+5. **v5 deferred round-local pipeline:** [`trajectory.py`](trajectory.py),
+   [`targets.py`](targets.py), [`tensors.py`](tensors.py), [`jobs/train.py`](jobs/train.py),
+   [`jobs/prepare_comparison.py`](jobs/prepare_comparison.py), and [`jobs/compare.py`](jobs/compare.py).
+6. **Shared backbones, ledger, and plotting:** [`model.py`](model.py),
+   [`learning.py`](learning.py), [`optimization.py`](optimization.py),
+   [`plotting.py`](plotting.py), and [`jobs/plot_results.py`](jobs/plot_results.py).
 
 `jobs/` holds worker entry points and their shared configuration and runtime helpers.
-`jobs/native_configuration.py` owns native run settings and seed streams.
-`jobs/configuration.py` serves the older round-local workers.
-`jobs/runtime.py` owns allocation checks, provenance, and
-signal/time handling. `jobs/check_gpu.py` is the short CUDA check.
+`jobs/atomic_configuration.py` owns atomic run settings and seed streams.
+`jobs/configuration.py` serves the v5 and round-local workers.
+`jobs/runtime.py` owns allocation checks, provenance, and signal/time handling.
+`jobs/check_gpu.py` is the short CUDA check.
 `dependencies.py` loads the bundled Noah circuit builder and NVIDIA model from
 `third_party/`, and the compatible project-local Tesseract package. BP+LSD uses
 `bp_cleanup.py`; both backends retain every native flag detector.
@@ -264,24 +263,7 @@ that every target can be inferred accurately from a local observation window.
 
 ## Generate and inspect
 
-To inspect the nine-input tensors used by the native trainer:
-
-```bash
-python -m training_data native-training \
-  --distance 3 --rounds 3 --shots 32 \
-  --target-protocol propagated_round_prototype
-```
-
-[`native_dataset.py`](native_dataset.py) exports `trainX`, `trainY`, the mask,
-categorical source codes, detector/logical arrays, and each head's full effect.
-The NPZ also includes residual detectors and logicals after all teacher
-corrections. These are target checks, not predictions from a trained model.
-The accompanying `.stim` circuit and JSON metadata identify the code, noise,
-target schema, channel order, source versions, and file hashes. The default
-output is `.runtime/examples/planar_488_native/`. Torch is unnecessary for
-this CPU inspection. Run larger data exports inside a Slurm allocation.
-
-The older six-input export is available from the project root:
+The compact-anchor round-local export is available from the project root:
 
 ```bash
 python -m training_data noah-training \
@@ -319,319 +301,11 @@ physical sampler reports the selected format and table bytes. Native training
 and comparison reports record these choices; model and checkpoint semantics
 stay the same. CPU response and target compilation still runs during setup.
 
-[`native_corrections.py`](native_corrections.py) defines the experimental
-`native_measurement_anchors_v1` action basis. Its heads are spatial Z/X
-corrections and native X-plus-flag/Z record flips. `NativeCorrectionLayout`
-provides nine-input placement, the inference mask, and each valid head's full
-detector and logical effect. Record flips can change flags and logical signs.
-The last two heads have different semantics from v4 temporal targets, so model
-checkpoints must identify the action basis explicitly. This module defines
-correction actions; choosing which physical faults to supervise is a separate
-target-generation step.
-
-[`whole_fault_targets.py`](whole_fault_targets.py) chooses complete categorical
-source outcomes whose detector and logical effects match one native action.
-Unmatched faults remain in the input and cleanup residual. Its distinct schema
-is `planar_488_whole_fault_targets_v1`.
-The experimental [`pauli_factor_targets.py`](pauli_factor_targets.py) also labels
-matched parts of a source when no complete-source action matches. For example,
-correcting X from a depolarizing Y fault leaves a valid Z outcome at that same
-source. A fixed `Y_ERROR` cannot be split this way. Labels combine by parity,
-without changing the physical sampler or correction layout. This protocol has
-its own schema, `planar_488_pauli_factor_targets_v1`; its learned decoding benefit
-must be established separately from physical consistency checks.
-Different source histories can produce identical detector and logical effects
-while receiving different factor labels. Teacher-label agreement therefore
-does not determine decoding quality; compare actual cleanup outcomes as well.
-
-[`native_sampling.py`](native_sampling.py) composes the source-only CPU
-reference; [`gpu_native_sampling.py`](gpu_native_sampling.py) keeps physical
-sampling, target construction, tensor encoding, and correction effects on CUDA.
-The existing v4 worker has different label semantics; native batches use this
-explicit API and a model constructed with `input_channels=9`.
-
-```python
-from training_data.planar_488.native_sampling import build_native_training_case
-
-case = build_native_training_case(7, 7, "Z", 0, .003)
-batch = case.sample(shots=32, seed=27182845001000)
-```
-
-Inside a Slurm GPU allocation, create `GpuNativeSampler(case)` and call its
-`sample(shots=128, seed=...)` method. Both batch types expose `inputs`, `labels`,
-`target_mask`, `source_codes`, `detectors`, `logical`, `schema`, and `embedding`.
-Applying all teacher labels reconstructs the remaining physical noise after
-eligible sources are removed. It does not require an empty detector stream.
-Pass `target_protocol="pauli_factor"` to the case builder to inspect the
-experimental labels. Their residual witness can retain an allowed partial
-outcome at an original source. The default remains `whole_fault`.
-
-### Experimental complete-source round targets
-
-`target_protocol="propagated_round_prototype"` labels local groups for complete
-source faults, including faults that need several spatial and record heads.
-It compiles its tables directly from the bundled circuit source. No saved
-dataset, private lookup file, test helper, or Torch installation is needed for
-the CPU generator. The schema is
-`planar_488_propagated_round_targets_prototype_v1`.
-
-Read these files in order:
-
-1. [`native_propagation.py`](native_propagation.py) observes isolated faults
-   after reset noise and in fixed Hadamard coordinates. The shared Stim
-   compiler still owns fault injection and circuit execution.
-2. [`propagated_fault_targets.py`](propagated_fault_targets.py) groups complete
-   categorical outcomes by their detector and logical effects. It prefers
-   single-head matches, otherwise chooses a local spatial/record group.
-3. [`propagated_round_targets.py`](propagated_round_targets.py) combines groups
-   by XOR, then reduces each combined spatial frame by stabilizers.
-4. [`gpu_round_reduction.py`](gpu_round_reduction.py) applies that same ordered
-   reduction on CUDA through `GpuNativeSampler`.
-
-The physical sampler, nine input channels, native correction map, and cleanup
-pipeline stay the same. Applying every teacher correction preserves the exact
-physical residual, including flags and the logical observable. Applying an
-independent subset of heads does not guarantee removal of whole physical
-faults. Correct teacher reconstruction is therefore insufficient to claim a
-useful learned pre-decoder. Tests check distance-3 memory settings; allocated
-source-equivalence checks also cover distance 7.
-
-To generate a small CPU batch:
-
-```python
-from training_data.planar_488.native_sampling import build_native_training_case
-
-case = build_native_training_case(
-    3, 3, "Z", 0, .001, target_protocol="propagated_round_prototype",
-)
-batch = case.sample(shots=32, seed=27182855000300)
-```
-
-For a compact Della run with 8,388,608 generated training examples:
-
-```bash
-sbatch scripts/train_native.sbatch \
-  --target-protocol propagated_round_prototype \
-  --model-profile compact_context --distance 7 --rounds 7 \
-  --training-probability .003 --probability .001 \
-  --batch-size 512 --steps 16384 --learning-rate .0001
-```
-
-The training batch size is separate from the inference batch size. Record a
-`--seed-base` for each experiment and preserve the generated training report.
-Evaluate its saved checkpoints with the complete-only and packed-cleanup
-options in [the comparison guide](#select-and-test-native-cleanup).
-
-This is an experimental option. It does not change the default target protocol
-or establish lower logical error rates. Its checkpoints use a separate schema
-and cannot be loaded as whole-fault, Pauli-factor, or six-input checkpoints.
-
-## Prepare native setup
-
-The experimental propagated-round protocol can prepare its deterministic
-physical-response and correction tables on a CPU allocation. GPU training
-then loads these tables and continues drawing fresh categorical fault samples.
-
-```bash
-sbatch scripts/prepare_native_setup.sbatch .runtime/native_setup/d15 \
-  --distance 15 --rounds 15 --training-probability .003 --probability .001
-```
-
-Wait for preparation to finish before submitting training with matching settings:
-
-```bash
-sbatch scripts/train_native.sbatch \
-  --target-protocol propagated_round_prototype \
-  --distance 15 --rounds 15 --batch-size 64 --steps 16384 --seconds 2300 \
-  --training-probability .003 --probability .001 \
-  --setup-cache .runtime/native_setup/d15
-```
-
-Preparation uses one CPU and 8 GB, with a 45-minute limit. It verifies every
-saved array in bounded slices and compares actual sampled tensors after
-reloading. Repeating the preparation command reuses verified completed cases.
-The loader checks compilation source fingerprints, the rebuilt circuit and
-layout, array checksums, source ordering and valid output heads. Missing or
-stale cases raise an error; choose a new cache directory after compilation
-source changes. Model settings and GPU storage choices are separate from the
-compilation fingerprint.
-
-[`native_setup_cache.py`](native_setup_cache.py) owns the cache format and
-runtime lookup. Cache files use NumPy arrays and JSON metadata with pickle
-disabled. No sampled histories or model weights are stored. Native training
-reports record the cache file paths and hashes. Pass the same `--setup-cache`
-when resuming a training job. For the comparison script, set
-`NATIVE_SETUP_CACHE` to the absolute cache-directory path. The cache currently
-supports `propagated_round_prototype`; other target protocols use source setup.
-
-## Train native whole-fault targets
-
-From the repository root, with the CUDA environment prepared, submit:
-
-```bash
-sbatch scripts/train_native.sbatch --model-profile compact_context
-```
-
-The job samples full physical noise and builds nine-channel inputs and native
-correction labels on its allocated GPU. Use `wide_context` for the wider
-six-layer model. Run settings and model snapshots are saved under
-`.runtime/native/JOB_ID/`. `report.json` records the physical configuration,
-independent seed streams, label format, input layout, and loss history.
-
-Use `--target-protocol pauli_factor` on the trainer or
-`scripts/submit_native_loop.py` to run the experimental labels through the same
-training, validation selection, and final cleanup workflow. Checkpoints and
-reports retain the selected protocol; resume discovers it and rejects changes
-to its semantics. Existing whole-fault checkpoints retain their original
-configuration identity and remain usable.
-
-To resume a stopped run, keep its original output directory:
-
-```bash
-sbatch scripts/train_native.sbatch \
-    --output .runtime/native/JOB_ID \
-    --resume .runtime/native/JOB_ID/latest.pt
-```
-
-Resume reads the saved recipe and restores raw weights, averaged inference
-weights, optimizer state, and CPU/CUDA randomness. Different training recipes
-and older label/layout formats are rejected. An interrupted worker saves
-`latest.pt` and returns exit code 75 to indicate that another allocation is
-needed. The runtime budget may change between allocations.
-
-Use `python -m training_data.planar_488.jobs.train_native --help` for settings.
-Training loss measures prediction of the local targets. Checkpoint and threshold
-selection for decoding must use separate validation trials, followed by fresh
-final trials. This command does not run cleanup evaluation or establish an
-improvement in logical error rate.
-
-## Select and test native cleanup
-
-After `bash scripts/setup_gpu_cleanup.sh`, submit a completed native run:
-
-```bash
-sbatch scripts/compare_native.sbatch \
-    .runtime/native/TRAIN_JOB_ID .runtime/native_comparisons/my_run
-```
-
-The comparison prepares validation predictions, selects the checkpoint and
-correction thresholds by actual cleanup outcomes, then generates separate final
-trials. All native detectors, including flags, and full logical correction
-effects are retained. The default backend is NVIDIA GPU BP with JOBS cleanup.
-
-Large checkpoint and threshold sweeps can need several allocations. Preparation
-saves complete physical cases; cleanup saves predictions after each original
-64-row backend batch. Exit code 75 means progress was saved and the comparison
-needs another allocation. Keep the same source, environments, settings and
-explicit output directory, then resume:
-
-```bash
-NATIVE_RESUME=1 sbatch scripts/compare_native.sbatch \
-    .runtime/native/TRAIN_JOB_ID .runtime/native_comparisons/my_run
-```
-
-Only run one writer for that output directory. Resume verifies saved content
-hashes and the original request, skips completed work, and publishes a selection
-only after every validation condition finishes. Preparation fingerprints our
-package and the bundled Noah and NVIDIA source trees, so edits require a new
-comparison output. It retains the original global
-nonzero packing for the packed preset and physical batch positions for the
-ordinary preset. It never infers logical success from zero detectors. Direct
-phase commands accept `--resume` and `--seconds`; the launcher shares a
-42-minute work budget across phases and leaves three minutes before the job
-limit. Work stops at a complete case or cleanup batch boundary.
-
-Resumed cleanup times sum measured batches across allocations. Extra warmups,
-integrity checks and progress IO are excluded from that sum. These times
-support validation selection; use matched repeated full-cohort measurements
-for a runtime improvement claim.
-
-To evaluate whole-shot acceptance with packed GPU cleanup:
-
-```bash
-NATIVE_CORRECTION_POLICIES="abstain complete_only_050" \
-NATIVE_CLEANUP_PRESET=bp10-minllr-jobs-packed \
-NATIVE_INFERENCE_PRECISION=fp16 \
-sbatch scripts/compare_native.sbatch .runtime/native/TRAIN_JOB_ID
-```
-
-`complete_only_050` thresholds every head at 0.5, then keeps the predicted
-action only if all residual detectors, including flags, are zero. Rejection
-restores both detector and logical effects. This is an optional inference
-rule in our adaptation. Zero detectors do not prove logical success.
-[`native_inference.py`](native_inference.py) exposes `apply_native_correction`
-without logical truth; `apply_native_policy` adds truth only for scoring.
-
-The packed preset uses the same BP/JOBS settings as `bp10-minllr-jobs`. It
-packs nonzero detector rows across batches and restores their original order.
-Zero rows reuse the backend's actual logical prediction and reliability flag.
-Both cleanup alone and the neural pipeline receive this same optimization.
-Packing and parity checks are included in cleanup time. Keep the ordinary
-preset when checking its per-shot equivalence on a new decoder configuration.
-
-`NATIVE_CLEANUP_PRESET=bp10-minllr-jobs-draw1-packed` uses one JOBS column
-ordering by forwarding `jobs_draws=1` to NVIDIA's GPU repair stage. The plain
-`bp10-minllr-jobs-draw1` variant disables packing. The ordinary JOBS presets
-retain the SDK's search defaults. Compare logical failures and total time
-before selecting the smaller search budget.
-
-`bp10-minllr-osd0` and `bp10-minllr-osd0-packed` combine GPU BP with host
-OSD-0 repair. These and `bp60-osd0` use one host worker in this wrapper.
-[NVIDIA's API reference](https://nvidia.github.io/cudaq-qec/api/qec/python_api.html)
-distinguishes host OSD processing from the GPU JOBS search.
-
-The launcher uses physical chunks and inference batches of 128, independently
-of the training batch size. `NATIVE_PHYSICAL_CHUNK_SIZE` and
-`NATIVE_INFERENCE_BATCH_SIZE` override them. Validation records these settings;
-final preparation rejects changes. Direct preparation commands expose the
-corresponding `--chunk-size` and `--inference-batch-size` options. Their
-`--policies` filter applies only to validation and always retains bypass.
-
-`NATIVE_INFERENCE_PRECISION=fp16` enables autocast only inside the neural
-network. Logits return to FP32 before sigmoid and thresholding; infinite or
-NaN half-precision logits abort inference. Physical sampling, geometry encoding
-and binary detector/logical corrections keep their existing arithmetic.
-The default `fp32` tensor path retains the training report's TF32 setting.
-Direct preparation uses `--inference-precision fp16`. Validation records the
-mode and final preparation rejects changing it. Because numerical predictions
-can change, compare actual logical outcomes as well as total time.
-
-Outputs are saved under `.runtime/native_comparisons/COMPARE_JOB_ID/`:
-`selection/comparison.json` freezes the validation choice;
-`comparison/comparison.json` reports the paired final outcomes and full pipeline
-time. Bypass is eligible. A separate active-neural diagnostic is included when
-at least one validation shot is actually changed. A policy that makes no
-corrections cannot qualify through timing variation alone.
-The recommendation requires zero observed paired worsenings and less total
-time than cleanup alone with the same preset. The active diagnostic can fail
-these conditions; it is reported for analysis, not recommended deployment.
-Zero observed worsenings on finite validation data do not establish zero risk.
-
-For training and dependent comparison together, use
-`python scripts/submit_native_loop.py`. The launcher records both job IDs and
-freezes the source under the printed run directory. It submits a finite pair
-of one-GPU, one-CPU jobs, leaving QoS and CUDA assignment to Slurm. If training
-stops at its budget, resume its checkpoint before submitting comparison again.
-
-For custom runs, inspect the separate phase commands:
-
-```bash
-python -m training_data.planar_488.jobs.prepare_native_comparison --help
-python -m training_data.planar_488.jobs.compare_native --help
-```
-
-The phases are validation preparation, cleanup selection, test preparation, and final cleanup.
-Final preparation requires the completed selection report. Changed thresholds,
-snapshot hashes, and training reports are rejected.
-
-The reserved validation and test streams are disjoint from training and
-calibration. Repeating a run with the same recorded settings repeats its
-cohorts; changing chunk sizes does not establish independent data. Confidence
-intervals and paired changes must be interpreted with the shot counts. Timings
-include neural inference, correction projection, transfers and cleanup, while
-excluding setup and simulation. They measure warmed batch throughput, not
-single-shot feedback latency. This workflow does not establish an advantage
-until a separate final cohort supports one.
+[`native_corrections.py`](native_corrections.py) defines the nine-input detector
+and flag placement (`NATIVE_INPUT_CHANNELS`) used by the atomic complete-effect
+pipeline. The earlier four-head native prototype has been removed in favor of
+the atomic complete-effect pipeline (above) and the v5 deferred round-local
+pipeline (below).
 
 ## Train and evaluate older round-local targets in separate jobs
 

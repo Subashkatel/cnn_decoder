@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import hashlib
+import json
 
 import numpy as np
 
@@ -9,6 +10,8 @@ import numpy as np
 ATOMIC_EMBEDDING = "atomic_detector_center_local_rank_v1"
 ATOMIC_COLORED_EMBEDDING = "atomic_template_coloring_v1"
 ATOMIC_EMBEDDINGS = (ATOMIC_EMBEDDING, ATOMIC_COLORED_EMBEDDING)
+UNIVERSAL_PALETTE_DISTANCES = (7, 11, 15)
+UNIVERSAL_PALETTE_ROUNDS = 3
 
 
 class GeometryRegistry:
@@ -114,6 +117,13 @@ class AtomicEmbedding:
 
     def _assign_output_slots(self, classes_by_anchor, base_inputs, registry, context):
         """Use the same zero padding as the CNN for the known-geometry consistency check."""
+        if registry is None:
+            for anchor, class_indices in classes_by_anchor.items():
+                ordered_classes = sorted(class_indices, key=self.templates.__getitem__)
+                self.slot_count = max(self.slot_count, len(ordered_classes))
+                for slot, class_index in enumerate(ordered_classes):
+                    self.marker_positions[class_index] = (slot, *anchor)
+            return
         radius_padding = (self.radius, self.radius)
         padding = [(0, 0), radius_padding, radius_padding, radius_padding]
         padded_geometry = np.pad(base_inputs, padding)
@@ -147,11 +157,11 @@ class AtomicEmbedding:
         }
 
 
-def assign_colored_slots(layouts):
-    """Give each relative detector template one global output slot across all cases.
+def build_template_slot_map(layouts):
+    """Build a deterministic global template -> slot coloring across all supplied layouts.
 
-    Templates that share any (time, row, column) anchor in any case receive
-    distinct slots via deterministic largest-degree-first graph coloring.
+    Templates that share any (time, row, column) anchor in any layout receive
+    distinct slots via largest-degree-first graph coloring.
     """
     adjacency = defaultdict(set)
     all_templates = set()
@@ -178,9 +188,77 @@ def assign_colored_slots(layouts):
             slot += 1
         template_slot[template] = slot
     slot_count = max(template_slot.values()) + 1 if template_slot else 0
+    return template_slot, slot_count
+
+
+def apply_template_slot_map(layouts, template_slot_map, *, slot_count=None):
+    """Apply a canonical template -> slot palette to layouts, rejecting unseen templates or collisions."""
+    resolved_slots = (
+        int(slot_count) if slot_count is not None
+        else (max(template_slot_map.values()) + 1 if template_slot_map else 0)
+    )
+    if resolved_slots < 0:
+        raise ValueError("Universal slot count must be non-negative")
     for layout in layouts:
+        used_by_anchor = defaultdict(set)
         for class_index, template in layout.templates.items():
-            layout.marker_positions[class_index, 0] = template_slot[template]
-        layout.slot_count = slot_count
+            if template not in template_slot_map:
+                raise ValueError("Template is absent from the universal slot palette")
+            slot = int(template_slot_map[template])
+            if not 0 <= slot < resolved_slots:
+                raise ValueError(f"Universal slot {slot} outside [0, {resolved_slots})")
+            anchor = tuple(int(coord) for coord in layout.marker_positions[class_index, 1:])
+            if slot in used_by_anchor[anchor]:
+                raise ValueError(f"Universal slot palette collision at anchor {anchor} slot {slot}")
+            used_by_anchor[anchor].add(slot)
+            layout.marker_positions[class_index, 0] = slot
+        layout.slot_count = resolved_slots
         layout.name = ATOMIC_COLORED_EMBEDDING
-    return slot_count
+    return resolved_slots
+
+
+def template_slot_map_sha256(payload):
+    """Return a canonical SHA-256 digest of a serialized template -> slot palette."""
+    body = {"slot_count": int(payload["slot_count"]), "entries": payload["entries"]}
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def serialize_template_slot_map(template_slot_map, *, slot_count=None):
+    """Serialize a canonical template -> slot map for JSON/checkpoint storage."""
+    resolved_slots = (
+        int(slot_count) if slot_count is not None
+        else (max(template_slot_map.values()) + 1 if template_slot_map else 0)
+    )
+    entries = [
+        {"template": [list(pt) for pt in template], "slot": int(slot)}
+        for template, slot in sorted(template_slot_map.items())
+    ]
+    payload = {"slot_count": resolved_slots, "entries": entries}
+    payload["sha256"] = template_slot_map_sha256(payload)
+    return payload
+
+
+def deserialize_template_slot_map(payload):
+    """Restore and integrity-check a serialized canonical template -> slot map."""
+    if "sha256" in payload and payload["sha256"] != template_slot_map_sha256(payload):
+        raise ValueError("Serialized universal template palette digest mismatch")
+    slot_count = int(payload["slot_count"])
+    if slot_count < 0:
+        raise ValueError("Serialized universal palette slot_count must be non-negative")
+    template_slot = {}
+    for entry in payload["entries"]:
+        template = tuple(tuple(int(v) for v in pt) for pt in entry["template"])
+        slot = int(entry["slot"])
+        if not 0 <= slot < slot_count:
+            raise ValueError(f"Serialized universal palette slot {slot} outside [0, {slot_count})")
+        if template in template_slot:
+            raise ValueError("Serialized universal palette contains duplicate templates")
+        template_slot[template] = slot
+    return template_slot, slot_count
+
+
+def assign_colored_slots(layouts):
+    """Give each relative detector template one global output slot across all cases."""
+    template_slot, slot_count = build_template_slot_map(layouts)
+    return apply_template_slot_map(layouts, template_slot, slot_count=slot_count)

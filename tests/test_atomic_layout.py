@@ -9,6 +9,9 @@ from training_data.planar_488.atomic_layout import (
     ATOMIC_COLORED_EMBEDDING,
     AtomicEmbedding,
     GeometryRegistry,
+    build_template_slot_map,
+    deserialize_template_slot_map,
+    serialize_template_slot_map,
 )
 from training_data.planar_488.atomic_sampling import build_atomic_training_cases
 
@@ -57,6 +60,21 @@ class AtomicGeometryTests(unittest.TestCase):
                 else:
                     template_to_slot[template] = slot
         self.assertGreater(len(template_to_slot), 0)
+
+    def test_universal_template_slot_map_roundtrip_and_application(self):
+        cases = build_atomic_training_cases(3, 1, .01, embedding=ATOMIC_COLORED_EMBEDDING)
+        tmap, slots = build_template_slot_map([c.layout for c in cases])
+        payload = serialize_template_slot_map(tmap, slot_count=slots)
+        restored_map, restored_slots = deserialize_template_slot_map(payload)
+        self.assertEqual(restored_slots, slots)
+        self.assertEqual(restored_map, tmap)
+
+        reapplied = build_atomic_training_cases(
+            3, 1, .01, embedding=ATOMIC_COLORED_EMBEDDING,
+            template_slot_map=restored_map, output_slots=restored_slots,
+        )
+        for orig, copy_case in zip(cases, reapplied):
+            np.testing.assert_array_equal(orig.marker_positions, copy_case.marker_positions)
 
 
 if __name__ == "__main__":

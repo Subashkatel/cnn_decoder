@@ -77,6 +77,22 @@ class AtomicModelTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "priors"):
                     build_atomic_predecoder(3, 1, 2, priors)
 
+    def test_channel_ln_profiles_have_zero_cross_distance_logit_shift(self):
+        torch.manual_seed(42)
+        patch = torch.randn((1, 9, 13, 13, 13))
+        x15 = torch.randn((1, 9, 16, 15, 15))
+        x19 = torch.randn((1, 9, 20, 19, 19))
+        # Place the exact same 13x13x13 RF13 window at center (8,7,7) in d=15 and (10,9,9) in d=19.
+        x15[:, :, 2:15, 1:14, 1:14] = patch
+        x19[:, :, 4:17, 3:16, 3:16] = patch
+        for profile in ("wide_context", "resnet_rf13_ln", "cascade_rf13_ln"):
+            with self.subTest(profile=profile):
+                model = build_atomic_predecoder(15, 15, 12, np.full(12, 0.01), model_profile=profile).eval()
+                with torch.no_grad():
+                    y15 = model(x15)[:, :, 8, 7, 7]
+                    y19 = model(x19)[:, :, 10, 9, 9]
+                torch.testing.assert_close(y15, y19, atol=1e-5, rtol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

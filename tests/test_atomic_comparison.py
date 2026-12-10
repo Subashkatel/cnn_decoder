@@ -17,12 +17,12 @@ from training_data.planar_488.atomic_comparison import read_atomic_selection
 from training_data.planar_488.atomic_layout import ATOMIC_EMBEDDING
 from training_data.planar_488.atomic_sampling import MEMORY_CASES
 from training_data.planar_488.atomic_targets import ATOMIC_TARGET_SCHEMA
-from training_data.planar_488.jobs.native_configuration import NativeTrainingConfiguration
+from training_data.planar_488.jobs.atomic_configuration import AtomicTrainingConfiguration
 from training_data.reports import file_hash
 
 
 def prepared_manifest():
-    seeds = NativeTrainingConfiguration(seed_base=881177000000)
+    seeds = AtomicTrainingConfiguration(seed_base=881177000000)
     cases = []
     for case_index, (basis, phase) in enumerate(MEMORY_CASES):
         calls = []

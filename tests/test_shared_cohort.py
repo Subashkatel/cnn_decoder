@@ -9,7 +9,7 @@ import numpy as np
 import stim
 
 from training_data.planar_488.comparison import read_prepared_case
-from training_data.planar_488.jobs.compare_native import verify_shared_cohort
+from training_data.planar_488.jobs.compare_atomic import verify_shared_cohort
 from training_data.reports import file_hash
 
 
@@ -42,14 +42,14 @@ class SharedCohortTests(unittest.TestCase):
 
     def test_one_checkpoint_needs_no_cross_checkpoint_reads(self):
         prepared = {"checkpoints": [self.checkpoint("reference")]}
-        module = "training_data.planar_488.jobs.compare_native.read_prepared_case"
+        module = "training_data.planar_488.jobs.compare_atomic.read_prepared_case"
         with patch(module, wraps=read_prepared_case) as reads:
             verify_shared_cohort(self.directory, prepared, "validation")
         reads.assert_not_called()
 
     def test_distinct_equal_checkpoints_load_each_physical_case_once(self):
         prepared = {"checkpoints": [self.checkpoint("reference"), self.checkpoint("candidate")]}
-        module = "training_data.planar_488.jobs.compare_native.read_prepared_case"
+        module = "training_data.planar_488.jobs.compare_atomic.read_prepared_case"
         with patch(module, wraps=read_prepared_case) as reads:
             verify_shared_cohort(self.directory, prepared, "validation")
         self.assertEqual(reads.call_count, 2)
