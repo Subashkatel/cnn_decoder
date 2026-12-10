@@ -13,12 +13,17 @@ import math
 from pathlib import Path
 from typing import Iterable
 
-import matplotlib as mpl
-import matplotlib.pyplot as plt
-from matplotlib.patches import Patch
 import numpy as np
 from scipy.stats import beta as beta_dist
 from scipy.stats import binomtest
+
+
+def _require_matplotlib():
+    import matplotlib as mpl
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
+
+    return mpl, plt, Patch
 
 
 REQUIRED_LEDGER_FIELDS = (
@@ -187,7 +192,8 @@ def load_noah_plot_points(jsonl_path: Path, *, probability: float = 0.001) -> di
     return families
 
 
-def _apply_paper_style() -> None:
+def _apply_paper_style():
+    mpl, plt, Patch = _require_matplotlib()
     mpl.rcParams.update({
         "figure.facecolor": "white",
         "axes.facecolor": "white",
@@ -214,9 +220,11 @@ def _apply_paper_style() -> None:
         "legend.framealpha": 0.95,
         "legend.edgecolor": "#c0c0c0",
     })
+    return mpl, plt, Patch
 
 
-def _save_pair(fig: plt.Figure, out_stem: Path) -> tuple[Path, Path]:
+def _save_pair(fig, out_stem: Path) -> tuple[Path, Path]:
+    _, plt, _ = _require_matplotlib()
     out_stem = Path(out_stem)
     out_stem.parent.mkdir(parents=True, exist_ok=True)
     png_path = out_stem.with_suffix(".png")
@@ -279,7 +287,7 @@ def plot_noah_qubit_scaling(
     probability: float = 0.001,
 ) -> tuple[Path, Path]:
     """Generate Noah Fig. 1 / Fig. 5 comparison: LER/round vs physical qubits q/k (sqrt scale)."""
-    _apply_paper_style()
+    mpl, plt, _ = _apply_paper_style()
     fig, ax = plt.subplots(figsize=(7.8, 4.6), constrained_layout=True)
     sq = math.sqrt
 
@@ -349,7 +357,7 @@ def plot_ler_vs_physical_error(
     out_stem: Path,
 ) -> tuple[Path, Path]:
     """Generate NVIDIA Fig. 8 style plot: per-round LER vs physical error rate p by distance."""
-    _apply_paper_style()
+    mpl, plt, _ = _apply_paper_style()
     fig, ax = plt.subplots(figsize=(7.2, 4.4), constrained_layout=True)
 
     main_recs = [r for r in records if r.get("category") == "main"]
@@ -397,7 +405,7 @@ def plot_ler_vs_runtime(
     tesseract_us_per_round_d15: float | None = None,
 ) -> tuple[Path, Path]:
     """Generate NVIDIA Fig. 12 style plot: per-round LER vs runtime (us/round) at p=0.001 & p=0.003."""
-    _apply_paper_style()
+    mpl, plt, _ = _apply_paper_style()
     main_recs = [r for r in records if r.get("category") == "main"]
     probs = sorted({float(r["probability"]) for r in main_recs})
     selected_ps = [p for p in (0.001, 0.003) if any(math.isclose(p, q, rel_tol=1e-6) for q in probs)]
@@ -474,7 +482,7 @@ def plot_runtime_bars(
     tesseract_us_per_round_d15: float | None = None,
 ) -> tuple[Path, Path]:
     """Generate NVIDIA Fig. 11 style log-scale stacked runtime bars (us/round)."""
-    _apply_paper_style()
+    mpl, plt, Patch = _apply_paper_style()
     fig, ax = plt.subplots(figsize=(8.8, 3.9), constrained_layout=True)
 
     main_recs = [r for r in records if r.get("category") == "main"]
@@ -565,7 +573,7 @@ def plot_ablation_comparison(
     title: str = "Internal Ablation: LER per round vs. end-to-end runtime",
 ) -> tuple[Path, Path]:
     """Plot internal architecture / handoff / representation ablations strictly separate from main plots."""
-    _apply_paper_style()
+    mpl, plt, _ = _apply_paper_style()
     fig, ax = plt.subplots(figsize=(7.6, 4.3), constrained_layout=True)
 
     ab_recs = [r for r in records if r.get("category") == "ablation"]
